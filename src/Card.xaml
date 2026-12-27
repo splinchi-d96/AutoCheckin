@@ -1,0 +1,13 @@
+<Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Background="White" CornerRadius="10" Padding="16,12" Margin="0,0,0,12">
+ <StackPanel>
+  <DockPanel>
+   <Border Name="Badge" DockPanel.Dock="Right" CornerRadius="10" Padding="10,4"><TextBlock Name="State" FontSize="13" FontWeight="SemiBold"/></Border>
+   <TextBlock Name="Product" VerticalAlignment="Center" FontSize="16" FontWeight="SemiBold"/>
+  </DockPanel>
+  <TextBlock Name="Detail" TextWrapping="Wrap" LineHeight="20" Foreground="#476074" FontSize="13" Margin="0,6,0,6"/>
+  <DockPanel LastChildFill="False">
+   <Button Name="Mark" DockPanel.Dock="Right" FontSize="12" Padding="10,4" Content="我已签到"/>
+   <TextBlock Name="Hint" VerticalAlignment="Center" Foreground="#597581" FontSize="12"/>
+  </DockPanel>
+ </StackPanel>
+</Border>

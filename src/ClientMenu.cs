@@ -1,0 +1,161 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading;
+using System.IO;
+using System.Text;
+using System.Runtime.InteropServices;
+using Accessibility;
+
+// Chromium 首次收到 MSAA 查询时可能只返回空容器，等渲染器就绪后再读。
+// 不记录用户名、对话内容或文档文本，不发送全局鼠标、键盘输入。
+public static class ClientMenu {
+    [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr h,uint obj,ref Guid iid,[MarshalAs(UnmanagedType.Interface)]out IAccessible a);
+    [DllImport("oleacc.dll")] static extern int AccessibleChildren(IAccessible a,int start,int count,[Out,MarshalAs(UnmanagedType.LPArray,SizeParamIndex=2)]object[] output,out int result);
+    delegate bool ChildProc(IntPtr hwnd,IntPtr param);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr hwnd,ChildProc cb,IntPtr data);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetClassName(IntPtr hwnd,StringBuilder b,int n);
+    [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")]static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr hwnd,out int pid);
+    internal static IntPtr Renderer(Process p) {
+        var windows=new List<IntPtr>();
+        EnumChildWindows(p.MainWindowHandle,(h,unused)=>{
+            int pid; GetWindowThreadProcessId(h,out pid);
+            if(pid!=p.Id || !IsWindowVisible(h))return true;
+            var b=new StringBuilder(120);GetClassName(h,b,120);
+            if(b.ToString()=="Chrome_RenderWidgetHostHWND")windows.Add(h);
+            return true;
+        },IntPtr.Zero);
+        return windows.Count==1?windows[0]:IntPtr.Zero;
+    }
+    internal static bool IsOpen(bool buddy, string path) {
+        try {
+            using(Process p=DailyClaim.FindClient(buddy,path)) return p!=null && !IsIconic(p.MainWindowHandle);
+        } catch {return false;}
+    }
+    internal sealed class Snapshot {
+        internal readonly List<string> labels=new List<string>(), actions=new List<string>();
+        internal readonly List<IAccessible> targets=new List<IAccessible>();
+        internal int size;
+        internal bool truncated;
+        internal bool dailyConfirmed;
+        int titles, terms, receipts;
+        int left,top,width,height;
+        readonly bool buddy;
+        internal Snapshot(bool isBuddy) {buddy=isBuddy;}
+        internal void Walk(IAccessible a,int depth) {
+            if(a==null)return;
+            if(size>=2500 || depth>70){truncated=true;return;}
+            int role=Convert.ToInt32(a.get_accRole(0));
+            if(role==42)return; // 编辑框
+            if(depth==0) a.accLocation(out left,out top,out width,out height,0);
+            int start=size,oldTitles=titles,oldTerms=terms,oldReceipts=receipts;
+            size++;
+            int flags=Convert.ToInt32(a.get_accState(0));
+            string name=(a.get_accName(0)??"").Trim();
+            if(!buddy && (flags & 0x18000)==0) {
+                if(role==41 && name=="每日签到")titles++;
+                if(role==41 && name=="免费用户签到得")terms++;
+                if(role==43 && name=="已领取")receipts++;
+            }
+            int count=a.accChildCount;
+            bool menu=buddy ? role==57 && count==2 : role==43 && count==3;
+            bool known=DailyClaim.IsLabel(name);
+            bool hasImage=false;
+            if(count>0 && count<2500) {
+                int got; object[] items=new object[count];
+                if(AccessibleChildren(a,0,count,items,out got)<0){truncated=true;return;}
+                for(int k=0;k<got && !truncated;k++){
+                    var child=items[k] as IAccessible;
+                    if(child==null)continue;
+                    if(menu && HasIcon(child,2))hasImage=true;
+                    Walk(child,depth+1);
+                }
+            } else if(count>=2500)truncated=true;
+            // TRAE 的签到卡片同时包含标题、奖励说明和已领取按钮。
+            // 只在同一小块区域内判定，避免把其他活动的领取状态算成签到。
+            if(IsDailyReceipt(size-start,titles-oldTitles,terms-oldTerms,receipts-oldReceipts))dailyConfirmed=true;
+            if((!known && !hasImage) || (flags & 0x18000)!=0)return;
+            int x,y,w,h;
+            a.accLocation(out x,out y,out w,out h,0);
+            if(w<=0 || h<=0 || x<left-1 || y<top-1 || x>=left+width || y>=top+height)return;
+            if(hasImage && x-left<width/5 && y-top>height*0.82 && w>h && h<height/6) name="用户头像";
+            else if(!known)return;
+            labels.Add(name);
+            if((flags & 1)!=0 || String.IsNullOrEmpty(a.get_accDefaultAction(0)))return;
+            bool stationText=buddy && role==41 && (name=="Buddy加油站" || name=="Buddy 加油站")
+                && x-left<width/3 && labels.Contains("积分余额") && labels.Contains("套餐");
+            if(role!=43 && role!=12 && role!=57 && role!=62 && !stationText)return;
+            actions.Add(name);targets.Add(a);
+        }
+        static bool HasIcon(IAccessible a,int depth) {
+            if(Convert.ToInt32(a.get_accRole(0))==40)return true;
+            int count=a.accChildCount;
+            if(depth<=0||count<1||count>3)return false;
+            int got;var children=new object[count];
+            AccessibleChildren(a,0,count,children,out got);
+            foreach(object item in children)if(item is IAccessible && HasIcon((IAccessible)item,depth-1))return true;
+            return false;
+        }
+    }
+    internal static bool IsDailyReceipt(int count,int titles,int terms,int receipts) {
+        return count<=26 && titles==1 && terms==1 && receipts==1;
+    }
+    internal static int Run(bool buddy,string executable,string marker,bool readOnly,bool visibleOnly) {
+        string day=Assistant.Day;
+        bool attempted=File.Exists(marker) && File.ReadAllText(marker)==day;
+        readOnly=readOnly || visibleOnly || attempted;
+        int step=0, scans=0;
+        bool readable=false;
+        var clock=Stopwatch.StartNew();
+        long limit=visibleOnly?2800:45000;
+        IntPtr bound=IntPtr.Zero;
+        while(clock.ElapsedMilliseconds<limit) {
+            Thread.Sleep(550);
+            Process p;
+            try { p=DailyClaim.FindClient(buddy,executable); }
+            catch(InvalidOperationException) {return DailyClaim.Ambiguous;}
+            if(p==null || p.HasExited || IsIconic(p.MainWindowHandle)) {if(visibleOnly)break;continue;}
+            IntPtr render=Renderer(p);
+            if(render==IntPtr.Zero)continue;
+            if(bound!=IntPtr.Zero && bound!=render)return step==3 ? DailyClaim.Sent : DailyClaim.Ambiguous;
+            try {
+                Guid iid=typeof(IAccessible).GUID;
+                IAccessible root;
+                if(AccessibleObjectFromWindow(render,0xfffffffc,ref iid,out root)!=0 || root==null)continue;
+                var view=new Snapshot(buddy);
+                view.Walk(root,0);
+                string next=DailyClaim.Next(buddy,view.labels.ToArray(),view.actions.ToArray(),step);
+                if(view.truncated) return DailyClaim.Ambiguous;
+                if(view.size<3) continue;
+                readable=true;
+                if(next=="#done")return step==3?DailyClaim.Confirmed:DailyClaim.Already;
+                if(next=="#login")return DailyClaim.Login;
+                if(view.dailyConfirmed)return step==3?DailyClaim.Confirmed:DailyClaim.Already;
+                if(next=="#ambiguous")return DailyClaim.Ambiguous;
+                bool final=next==(buddy?"领取今日礼包":"每日签到");
+                if(final && readOnly)return attempted?DailyClaim.Attempted:DailyClaim.Available;
+                if(visibleOnly)break;
+                if(next=="#wait"){
+                    if(++scans>=5 && step!=3 && clock.ElapsedMilliseconds>10000)break;
+                    continue;
+                }
+                int index=view.actions.IndexOf(next);
+                if(index<0||index!=view.actions.LastIndexOf(next)) return DailyClaim.Ambiguous;
+                IAccessible button=view.targets[index];
+                int role=Convert.ToInt32(button.get_accRole(0));
+                if((Convert.ToInt32(button.get_accState(0)) & 0x18001)!=0 || Renderer(p)!=render) return DailyClaim.Ambiguous;
+                if(!(next=="用户头像" && role==(buddy?57:43)) && (button.get_accName(0)??"").Trim()!=next)return DailyClaim.Ambiguous;
+                bound=render;
+                if(final) {
+                    if(readOnly || day!=Assistant.Day || !DailyClaim.Reserve(marker,day))return DailyClaim.Attempted;
+                    step=3;limit=clock.ElapsedMilliseconds+5500;
+                } else {step=next=="Buddy 加油站"||next=="Buddy加油站"?2:1;}
+                scans=0;
+                try{button.accDoDefaultAction(0);}catch{return final?DailyClaim.Sent:DailyClaim.Unknown;}
+            } catch(COMException) {continue;}
+        }
+        return step==3?DailyClaim.Sent:(attempted?DailyClaim.Attempted:readable?DailyClaim.Unknown:21);
+    }
+}

@@ -1,0 +1,91 @@
+﻿using System;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+internal static class Tests {
+    static void Expect(bool value,string name) {if(!value)throw new Exception(name);}
+    internal static int Run() {
+        string store=Assistant.folder=Path.Combine(Path.GetTempPath(),"SignTest-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(store);
+        string day=Assistant.Day;
+        try {
+            var app=new Application();
+            string sample=Path.Combine(store,"Trae CN.exe");
+            File.WriteAllText(sample,"");
+            Expect(ClientPaths.Validate(1,"\""+sample+"\",0")==sample,"registry icon with comma");
+            Expect(ClientPaths.Validate(0,sample)==null,"wrong application");
+            Expect(ClientPaths.Validate(1,sample+" --test")==null,"parameters rejected");
+            Expect(ClientPaths.Validate(1,"Trae CN.exe")==null,"relative path rejected");
+            Expect(ClientPaths.Validate(1,@"\\server\share\Trae CN.exe")==null,"network share rejected");
+            Assistant.Write("path-Trae",sample);
+            Expect(ClientPaths.Find(1)==sample,"manual path");
+            File.Delete(sample);
+            Expect(ClientPaths.Find(1)==null,"stale path");
+            var now=DateTime.Now;
+            Assistant.Write("last-reminder",day);
+            Assistant.Record(0,day,18);
+            Expect(Assistant.Pending(0,day,"Both",now),"failed reminder is not a completed claim");
+            Assistant.BeginAuto(0,day,now);
+            Expect(!Assistant.Pending(0,day,"Both",now.AddMinutes(1)),"unlock cooldown");
+            Expect(Assistant.Pending(0,day,"Both",now.AddMinutes(11)),"second chance");
+            Expect(!Assistant.Pending(0,day,"Off",now.AddMinutes(11)),"remind once");
+            Assistant.BeginAuto(0,day,now.AddMinutes(11));
+            Expect(!Assistant.Pending(0,day,"Both",now.AddHours(1)),"retry cap");
+            Expect(Assistant.Pending(0,now.AddDays(1).ToString("yyyy-MM-dd"),"Both",now.AddDays(1)),"next day");
+            Expect(Assistant.Pending(1,day,"Both",now),"independent schedule");
+            var panel=new Dashboard(false,true);
+            Assistant.Write("auto-click","Both");
+            panel.Item<ComboBox>("Choice").SelectedIndex=2;
+            Expect(Assistant.Read("auto-click")=="Trae","save setting");
+            panel.Item<ComboBox>("Choice").SelectedIndex=3;
+            Assistant.Write("attempt-Trae",day);
+            Expect(!Assistant.Pending(1,day,"Both",now),"no duplicate after submission");
+            Assistant.Record(1,day,12);
+            Expect(Assistant.ConfirmedBy(1,day)=="","unconfirmed click");
+            Assistant.Record(0,day,11);
+            panel.Render(null);
+            Expect(panel.Item<ProgressBar>("Bar").Value==1,"already signed");
+            Expect(Assistant.Work(0,"claim",day)==11,"skip finished");
+            panel.Mark(1);
+            Expect(!panel.Item<Button>("RunNow").IsEnabled && Assistant.ConfirmedBy(1,day)=="手动确认","manual completed");
+            panel.Mark(1);
+            Expect(Assistant.ConfirmedBy(1,day)=="" && panel.Item<Button>("RunNow").IsEnabled,"undo");
+            panel.window.ShowInTaskbar=false;
+            panel.window.ShowActivated=false;
+            panel.window.Left=-12000;panel.window.Top=-12000;panel.window.WindowStartupLocation=WindowStartupLocation.Manual;
+            panel.window.Show();
+            panel.Render(null);
+            // 不进入消息循环，不触发外部客户端检查。
+            panel.window.UpdateLayout();
+            var content=(FrameworkElement)panel.window.Content;
+            ((System.Windows.Controls.ScrollViewer)content).Background=panel.window.Background;
+            content.UpdateLayout();
+            var bmp=new RenderTargetBitmap((int)Math.Ceiling(content.ActualWidth),(int)Math.Ceiling(content.ActualHeight),96,96,PixelFormats.Pbgra32);
+            bmp.Render(content);
+            var png=new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(bmp));
+            using(var stream=File.Create(Assistant.exe+".preview.png"))png.Save(stream);
+            panel.window.Close();
+            Assistant.Record(1,day,13);
+            Expect(Assistant.ConfirmedBy(1,day)=="客户端确认","auto confirmed");
+            Expect(Assistant.ConfirmedBy(1,"2000-01-01")=="","day reset");
+            Expect(DailyClaim.Next(true,new[]{"今日已领取","活动规则"},new string[0],2)=="#done","WorkBuddy done");
+            Expect(DailyClaim.Next(false,new[]{"今日已签到","退出登录"},new string[0],1)=="#done","TRAE done");
+            Expect(DailyClaim.Next(true,new[]{"已签到","活动规则","领取今日礼包"},new[]{"领取今日礼包"},2)!="#done","history");
+            Expect(DailyClaim.Next(false,new[]{"每日签到","退出登录"},new[]{"每日签到"},1)=="每日签到","claim");
+            Expect(ClientMenu.IsDailyReceipt(16,1,1,1),"TRAE receipt");
+            Expect(!ClientMenu.IsDailyReceipt(16,0,0,1) && !ClientMenu.IsDailyReceipt(130,1,1,1),"unrelated reward");
+            Expect(DailyClaim.Next(true,new[]{"今日已领取","请先登录"},new string[0],2)=="#login","login");
+            Expect(DailyClaim.Next(true,new[]{"购买积分"},new[]{"购买积分"},2)=="#wait","not purchase");
+            Expect(DailyClaim.Reserve(Path.Combine(store,"attempt-WorkBuddy.txt"),day) && !DailyClaim.Reserve(Path.Combine(store,"attempt-WorkBuddy.txt"),day),"daily guard");
+            return 0;
+        } finally {
+            File.Delete(Path.Combine(store,"path-Trae.txt"));
+            File.Delete(Path.Combine(store,"Trae CN.exe"));
+            foreach(string file in new[]{"auto-run-WorkBuddy","last-reminder","auto-click","checked-WorkBuddy","checked-Trae","result-WorkBuddy","result-Trae","attempt-Trae","attempt-WorkBuddy"}) File.Delete(Path.Combine(store,file+".txt"));
+            Directory.Delete(store);
+        }
+    }
+}
