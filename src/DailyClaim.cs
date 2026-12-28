@@ -43,7 +43,7 @@ public static class DailyClaim
         if (buddy && step < 2)
             foreach (string station in Stations)
                 if (Array.IndexOf(actions, station) >= 0) return station;
-        if (step == 0 && !seen.Contains(claim) && !(buddy && Has(seen, Stations))) {
+        if (step == 0 && !seen.Contains(claim) && !(buddy && Has(seen, Stations) && Has(seen, AccountHints))) {
             string found = null;
             foreach (string action in actions) {
                 if (Array.IndexOf(Avatars, action) < 0) continue;

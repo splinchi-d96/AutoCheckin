@@ -48,7 +48,7 @@ internal static class Assistant {
         string row=Read("result-"+ids[i]);
         int n;
         if(row.StartsWith(day+"|") && int.TryParse(row.Substring(11),out n)) return n;
-        if(Read("attempt-"+ids[i])==day) return 14;
+        if(Read(AttemptKey(i))==day) return 14;
         string legacy=Read("last-run");
         if(!legacy.StartsWith(day+" ")) return 0;
         foreach(var line in legacy.Split('\n')) {
@@ -81,8 +81,10 @@ internal static class Assistant {
     }
 
     // 自动任务只按平台、当天实际状态和最近一次自动处理时间决定是否需要启动。
+    // 旧版 attempt-Trae 记录的是进入菜单，不能用来判断真正的提交。
+    internal static string AttemptKey(int i) { return i==1?"attempt-Trae-submit":"attempt-WorkBuddy"; }
     internal static bool Pending(int i, string day, string options, DateTime now) {
-        if(ConfirmedBy(i,day)!="" || Read("attempt-"+ids[i])==day) return false;
+        if(ConfirmedBy(i,day)!="" || Read(AttemptKey(i))==day) return false;
         string[] prev=Read("auto-run-"+ids[i]).Split('|');
         if(prev.Length!=3 || prev[0]!=day) return true;
         if(options!="Both" && options!=ids[i]) return false;
@@ -90,7 +92,7 @@ internal static class Assistant {
         if(!long.TryParse(prev[1],out last) || !int.TryParse(prev[2],out count)) return true;
         if(count>=2 || now.Ticks-last<TimeSpan.FromMinutes(10).Ticks) return false;
         int code=Code(i,day);
-        return code==0 || code==10 || code==15 || code==16 || code==17 || code==18 || code==19 || code==20 || code==21;
+        return code==0 || code==10 || (i==1 && (code==12 || code==14)) || code==15 || code==16 || code==17 || code==18 || code==19 || code==20 || code==21;
     }
     internal static void BeginAuto(int i,string day,DateTime now) {
         string file="auto-run-"+ids[i];
@@ -170,7 +172,7 @@ internal static class Assistant {
                 if(client==null) return 22;
                 int result=17;
                 Thread thread=new Thread(delegate() {
-                    try {result=ClientMenu.Run(index==0,client,Path.Combine(folder,"attempt-"+ids[index]+".txt"),
+                    try {result=ClientMenu.Run(index==0,client,Path.Combine(folder,AttemptKey(index)+".txt"),
                                    args[2]!="claim",args[2]=="peek");}
                     catch {result=17;}
                 });

@@ -17,6 +17,7 @@ public static class ClientMenu {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetClassName(IntPtr hwnd,StringBuilder b,int n);
     [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")]static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")]static extern bool ShowWindowAsync(IntPtr h,int command);
     [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr hwnd,out int pid);
     internal static IntPtr Renderer(Process p) {
         var windows=new List<IntPtr>();
@@ -40,6 +41,12 @@ public static class ClientMenu {
         internal int size;
         internal bool truncated;
         internal bool dailyConfirmed;
+        internal bool rewardReceived;
+        internal IAccessible signButton;
+        internal IAccessible dailyCardButton,stationDot;
+        readonly List<IAccessible> cardButtons=new List<IAccessible>();
+        int cardTitles,cardDaily,cardTerms;
+        readonly List<IAccessible> signCandidates=new List<IAccessible>();
         int titles, terms, receipts;
         int left,top,width,height;
         readonly bool buddy;
@@ -51,17 +58,39 @@ public static class ClientMenu {
             if(role==42)return; // 编辑框
             if(depth==0) a.accLocation(out left,out top,out width,out height,0);
             int start=size,oldTitles=titles,oldTerms=terms,oldReceipts=receipts;
+            int oldCandidates=signCandidates.Count;
+            int oldCardTitles=cardTitles,oldCardDaily=cardDaily,oldCardTerms=cardTerms,oldButtons=cardButtons.Count;
             size++;
             int flags=Convert.ToInt32(a.get_accState(0));
             string name=(a.get_accName(0)??"").Trim();
+            if(buddy && (flags & 0x18001)==0) {
+                if(role==41 && name=="领取成功")rewardReceived=true;
+                if(role==41 && name=="Buddy加油站")cardTitles++;
+                if(role==41 && name=="每日可领")cardDaily++;
+                if(role==41 && name.StartsWith("积分，有效期为领取之日起",StringComparison.Ordinal))cardTerms++;
+                if(role==43 && name=="立即领取" && !String.IsNullOrEmpty(a.get_accDefaultAction(0))){
+                    int bx,by,bw,bh;
+                    a.accLocation(out bx,out by,out bw,out bh,0);
+                    if(bw>30 && bh>12 && bx>=left && by>=top+height/2 && bx<left+width/3 && by+bh<=top+height+2)
+                        cardButtons.Add(a);
+                }
+            }
             if(!buddy && (flags & 0x18000)==0) {
                 if(role==41 && name=="每日签到")titles++;
                 if(role==41 && name=="免费用户签到得")terms++;
                 if(role==43 && name=="已领取")receipts++;
+                if(role==43 && name=="签到" && (flags&1)==0 && !String.IsNullOrEmpty(a.get_accDefaultAction(0))) {
+                    int bx,by,bw,bh;
+                    a.accLocation(out bx,out by,out bw,out bh,0);
+                    if(bw>0 && bh>0 && bx>=left && by>=top && bx+bw<=left+width+2 && by+bh<=top+height+2)
+                        signCandidates.Add(a);
+                }
             }
             int count=a.accChildCount;
             bool menu=buddy ? role==57 && count==2 : role==43 && count==3;
             bool known=DailyClaim.IsLabel(name);
+            bool stationEntry=buddy && role==43 && labels.Contains("积分余额") && labels.Contains("套餐") && StationName(name)!=null;
+            if(stationEntry){known=true;name=StationName(name);}
             bool hasImage=false;
             if(count>0 && count<2500) {
                 int got; object[] items=new object[count];
@@ -76,17 +105,33 @@ public static class ClientMenu {
             // TRAE 的签到卡片同时包含标题、奖励说明和已领取按钮。
             // 只在同一小块区域内判定，避免把其他活动的领取状态算成签到。
             if(IsDailyReceipt(size-start,titles-oldTitles,terms-oldTerms,receipts-oldReceipts))dailyConfirmed=true;
+            if(IsBuddyCard(size-start,cardTitles-oldCardTitles,cardDaily-oldCardDaily,cardTerms-oldCardTerms,cardButtons.Count-oldButtons)){
+                var candidate=cardButtons[oldButtons];
+                if(dailyCardButton!=null && !Object.ReferenceEquals(dailyCardButton,candidate))truncated=true;
+                dailyCardButton=candidate;
+            }
+            if(IsSignCard(size-start,titles-oldTitles,terms-oldTerms,receipts-oldReceipts,signCandidates.Count-oldCandidates)) {
+                var candidate=signCandidates[oldCandidates];
+                if(signButton!=null && !Object.ReferenceEquals(signButton,candidate))truncated=true;
+                signButton=candidate;
+            }
             if((!known && !hasImage) || (flags & 0x18000)!=0)return;
             int x,y,w,h;
             a.accLocation(out x,out y,out w,out h,0);
             if(w<=0 || h<=0 || x<left-1 || y<top-1 || x>=left+width || y>=top+height)return;
             if(hasImage && x-left<width/5 && y-top>height*0.82 && w>h && h<height/6) name="用户头像";
             else if(!known)return;
+            // 左下角轮播的标题和分页圆点与账户菜单同名，不可当作入口。
+            bool isStation=buddy && (name=="Buddy加油站" || name=="Buddy 加油站");
+            if(isStation && role==43 && w<32 && h<12 && x-left<width/4 && y-top>height/2 && (flags&1)==0) {
+                if(stationDot!=null)truncated=true;
+                stationDot=a;
+            }
+            if(isStation && role==43 && (!stationEntry || w<32 || h<12 || x-left>=width/3))return;
+            if(isStation && role==41 && (y-top>height*0.72 && x-left<width/4))return;
             labels.Add(name);
             if((flags & 1)!=0 || String.IsNullOrEmpty(a.get_accDefaultAction(0)))return;
-            bool stationText=buddy && role==41 && (name=="Buddy加油站" || name=="Buddy 加油站")
-                && x-left<width/3 && labels.Contains("积分余额") && labels.Contains("套餐");
-            if(role!=43 && role!=12 && role!=57 && role!=62 && !stationText)return;
+            if(role!=43 && role!=12 && role!=57 && role!=62)return;
             actions.Add(name);targets.Add(a);
         }
         static bool HasIcon(IAccessible a,int depth) {
@@ -99,14 +144,29 @@ public static class ClientMenu {
             return false;
         }
     }
+    internal static string StationName(string name) {
+        foreach(string word in new[]{"Buddy加油站","Buddy 加油站"})
+            if(name==word || (name.StartsWith(word,StringComparison.Ordinal) && char.IsWhiteSpace(name[word.Length])))return word;
+        return null;
+    }
     internal static bool IsDailyReceipt(int count,int titles,int terms,int receipts) {
         return count<=26 && titles==1 && terms==1 && receipts==1;
+    }
+    internal static bool IsBuddyCard(int count,int titles,int daily,int terms,int buttons) {
+        return count<=30 && titles==1 && daily==1 && terms==1 && buttons==1;
+    }
+    internal static bool IsSignCard(int count,int titles,int terms,int receipts,int candidates) {
+        return count<=26 && titles==1 && terms==1 && receipts==0 && candidates==1;
+    }
+    internal static bool IsSubmission(bool buddy,string action) {
+        return buddy ? action=="立即领取" || action=="领取今日礼包" : action=="签到";
     }
     internal static int Run(bool buddy,string executable,string marker,bool readOnly,bool visibleOnly) {
         string day=Assistant.Day;
         bool attempted=File.Exists(marker) && File.ReadAllText(marker)==day;
         readOnly=readOnly || visibleOnly || attempted;
         int step=0, scans=0;
+        bool rotated=false,hadReceipt=false;
         bool readable=false;
         var clock=Stopwatch.StartNew();
         long limit=visibleOnly?2800:45000;
@@ -116,7 +176,13 @@ public static class ClientMenu {
             Process p;
             try { p=DailyClaim.FindClient(buddy,executable); }
             catch(InvalidOperationException) {return DailyClaim.Ambiguous;}
-            if(p==null || p.HasExited || IsIconic(p.MainWindowHandle)) {if(visibleOnly)break;continue;}
+            if(p==null || p.HasExited) {if(visibleOnly)break;continue;}
+            if(IsIconic(p.MainWindowHandle)) {
+                if(visibleOnly || bound!=IntPtr.Zero)break;
+                ShowWindowAsync(p.MainWindowHandle,9);
+                Thread.Sleep(500);
+                continue;
+            }
             IntPtr render=Renderer(p);
             if(render==IntPtr.Zero)continue;
             if(bound!=IntPtr.Zero && bound!=render)return step==3 ? DailyClaim.Sent : DailyClaim.Ambiguous;
@@ -130,15 +196,32 @@ public static class ClientMenu {
                 if(view.truncated) return DailyClaim.Ambiguous;
                 if(view.size<3) continue;
                 readable=true;
-                if(next=="#done")return step==3?DailyClaim.Confirmed:DailyClaim.Already;
                 if(next=="#login")return DailyClaim.Login;
-                if(view.dailyConfirmed)return step==3?DailyClaim.Confirmed:DailyClaim.Already;
                 if(next=="#ambiguous")return DailyClaim.Ambiguous;
-                bool final=next==(buddy?"领取今日礼包":"每日签到");
+                if(next=="#done" || view.dailyConfirmed)return step==3?DailyClaim.Confirmed:DailyClaim.Already;
+                if(buddy && step==3 && view.rewardReceived && !hadReceipt)return DailyClaim.Confirmed;
+                // 菜单可能仅切换到侧栏轮播。只有同一活动内的标题、每日说明、
+                // 有效期和唯一领取按钮均匹配时才提交。分页圆点只用于切换卡片。
+                if(buddy && step==2 && next=="#wait" && !view.labels.Contains("领取今日礼包") &&
+                   !view.labels.Contains("已签到") && scans>=2) {
+                    if(view.dailyCardButton!=null) {
+                        next="立即领取";
+                        view.actions.Add(next);view.targets.Add(view.dailyCardButton);
+                    } else if(!rotated && view.stationDot!=null) {
+                        next="Buddy加油站";rotated=true;
+                        view.actions.Add(next);view.targets.Add(view.stationDot);
+                    }
+                }
+                if(!buddy && view.signButton!=null && step!=3 && !view.dailyConfirmed) {
+                    view.actions.Add("签到");view.targets.Add(view.signButton);
+                    next="签到";
+                }
+                if(!buddy && next=="每日签到" && step==2)next="#wait";
+                bool final=IsSubmission(buddy,next);
                 if(final && readOnly)return attempted?DailyClaim.Attempted:DailyClaim.Available;
                 if(visibleOnly)break;
                 if(next=="#wait"){
-                    if(++scans>=5 && step!=3 && clock.ElapsedMilliseconds>10000)break;
+                    if(++scans>=5 && step!=3 && clock.ElapsedMilliseconds>(step==0?30000:10000))break;
                     continue;
                 }
                 int index=view.actions.IndexOf(next);
@@ -146,12 +229,17 @@ public static class ClientMenu {
                 IAccessible button=view.targets[index];
                 int role=Convert.ToInt32(button.get_accRole(0));
                 if((Convert.ToInt32(button.get_accState(0)) & 0x18001)!=0 || Renderer(p)!=render) return DailyClaim.Ambiguous;
-                if(!(next=="用户头像" && role==(buddy?57:43)) && (button.get_accName(0)??"").Trim()!=next)return DailyClaim.Ambiguous;
+                string actual=(button.get_accName(0)??"").Trim();
+                if(!(next=="用户头像" && role==(buddy?57:43)) && actual!=next &&
+                    !(buddy && role==43 && StationName(actual)==next))return DailyClaim.Ambiguous;
                 bound=render;
                 if(final) {
                     if(readOnly || day!=Assistant.Day || !DailyClaim.Reserve(marker,day))return DailyClaim.Attempted;
-                    step=3;limit=clock.ElapsedMilliseconds+5500;
-                } else {step=next=="Buddy 加油站"||next=="Buddy加油站"?2:1;}
+                    hadReceipt=view.rewardReceived;
+                    step=3;limit=clock.ElapsedMilliseconds+8500;
+                } else {
+                    step=next=="Buddy 加油站"||next=="Buddy加油站"||next=="每日签到"?2:1;
+                }
                 scans=0;
                 try{button.accDoDefaultAction(0);}catch{return final?DailyClaim.Sent:DailyClaim.Unknown;}
             } catch(COMException) {continue;}

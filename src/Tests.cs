@@ -42,6 +42,8 @@ internal static class Tests {
             Expect(Assistant.Read("auto-click")=="Trae","save setting");
             panel.Item<ComboBox>("Choice").SelectedIndex=3;
             Assistant.Write("attempt-Trae",day);
+            Expect(Assistant.Pending(1,day,"Both",now),"opening the menu is not submission");
+            Assistant.Write(Assistant.AttemptKey(1),day);
             Expect(!Assistant.Pending(1,day,"Both",now),"no duplicate after submission");
             Assistant.Record(1,day,12);
             Expect(Assistant.ConfirmedBy(1,day)=="","unconfirmed click");
@@ -76,12 +78,26 @@ internal static class Tests {
             Expect(DailyClaim.Next(true,new[]{"已签到","活动规则","领取今日礼包"},new[]{"领取今日礼包"},2)!="#done","history");
             Expect(DailyClaim.Next(false,new[]{"每日签到","退出登录"},new[]{"每日签到"},1)=="每日签到","claim");
             Expect(ClientMenu.IsDailyReceipt(16,1,1,1),"TRAE receipt");
+            Expect(ClientMenu.IsBuddyCard(17,1,1,1,1),"daily points card");
+            Expect(!ClientMenu.IsBuddyCard(17,1,0,1,1) && !ClientMenu.IsBuddyCard(17,0,1,1,1) &&
+                   !ClientMenu.IsBuddyCard(17,1,1,0,1) && !ClientMenu.IsBuddyCard(17,1,1,1,2) &&
+                   !ClientMenu.IsBuddyCard(50,1,1,1,1),"ignore unrelated promotion");
+            Expect(ClientMenu.IsSubmission(true,"立即领取") && ClientMenu.IsSubmission(true,"领取今日礼包") &&
+                   !ClientMenu.IsSubmission(true,"Buddy加油站") && !ClientMenu.IsSubmission(false,"每日签到") &&
+                   ClientMenu.IsSubmission(false,"签到") && !ClientMenu.IsSubmission(false,"立即领取"),"only submit once");
+            Expect(ClientMenu.StationName("Buddy加油站 每日可领")=="Buddy加油站" &&
+                   ClientMenu.StationName("Buddy加油站推荐")==null,"station title boundary");
+            Expect(DailyClaim.Next(true,new[]{"Buddy加油站","用户头像"},new[]{"用户头像"},0)=="用户头像","carousel is not an open menu");
+            Expect(ClientMenu.IsSignCard(12,1,1,0,1),"real sign button");
+            Expect(!ClientMenu.IsSignCard(12,1,1,1,1) && !ClientMenu.IsSignCard(12,0,1,0,1) &&
+                   !ClientMenu.IsSignCard(60,1,1,0,1) && !ClientMenu.IsSignCard(12,1,1,0,2),"ignore unrelated sign");
             Expect(!ClientMenu.IsDailyReceipt(16,0,0,1) && !ClientMenu.IsDailyReceipt(130,1,1,1),"unrelated reward");
             Expect(DailyClaim.Next(true,new[]{"今日已领取","请先登录"},new string[0],2)=="#login","login");
             Expect(DailyClaim.Next(true,new[]{"购买积分"},new[]{"购买积分"},2)=="#wait","not purchase");
             Expect(DailyClaim.Reserve(Path.Combine(store,"attempt-WorkBuddy.txt"),day) && !DailyClaim.Reserve(Path.Combine(store,"attempt-WorkBuddy.txt"),day),"daily guard");
             return 0;
         } finally {
+            File.Delete(Path.Combine(store,Assistant.AttemptKey(1)+".txt"));
             File.Delete(Path.Combine(store,"path-Trae.txt"));
             File.Delete(Path.Combine(store,"Trae CN.exe"));
             foreach(string file in new[]{"auto-run-WorkBuddy","last-reminder","auto-click","checked-WorkBuddy","checked-Trae","result-WorkBuddy","result-Trae","attempt-Trae","attempt-WorkBuddy"}) File.Delete(Path.Combine(store,file+".txt"));
