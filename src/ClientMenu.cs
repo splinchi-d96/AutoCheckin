@@ -14,14 +14,38 @@ public static class ClientMenu {
     [DllImport("oleacc.dll")] static extern int AccessibleChildren(IAccessible a,int start,int count,[Out,MarshalAs(UnmanagedType.LPArray,SizeParamIndex=2)]object[] output,out int result);
     delegate bool ChildProc(IntPtr hwnd,IntPtr param);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr hwnd,ChildProc cb,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumWindows(ChildProc cb,IntPtr data);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetWindowText(IntPtr h,StringBuilder b,int n);
+    [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetClassName(IntPtr hwnd,StringBuilder b,int n);
     [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")]static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")]static extern bool ShowWindowAsync(IntPtr h,int command);
     [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr hwnd,out int pid);
-    internal static IntPtr Renderer(Process p) {
+    internal const int MissingAgent=23;
+    internal static bool IsAgentWindow(string cls,string title) {
+        return cls=="Chrome_WidgetWin_1" && title=="TRAE CN - Agent";
+    }
+    // TRAE 的 Agent、IDE 和启动窗口共用一个进程，主窗口会随焦点变化。
+    internal static IntPtr TargetWindow(Process p,bool buddy) {
+        if(buddy)return p.MainWindowHandle;
+        int id=p.Id;
+        var found=new List<IntPtr>();
+        if(!EnumWindows((h,unused)=>{
+            int pid;GetWindowThreadProcessId(h,out pid);
+            if(pid!=id || !IsWindowVisible(h))return true;
+            var cls=new StringBuilder(64);var title=new StringBuilder(96);
+            GetClassName(h,cls,cls.Capacity);GetWindowText(h,title,title.Capacity);
+            if(IsAgentWindow(cls.ToString(),title.ToString()))found.Add(h);
+            return true;
+        },IntPtr.Zero))return IntPtr.Zero;
+        if(found.Count>1)throw new InvalidOperationException("Multiple TRAE Agent windows");
+        return found.Count==1?found[0]:IntPtr.Zero;
+    }
+    internal static IntPtr Renderer(Process p,IntPtr window) {
+        if(window==IntPtr.Zero)return IntPtr.Zero;
         var windows=new List<IntPtr>();
-        EnumChildWindows(p.MainWindowHandle,(h,unused)=>{
+        EnumChildWindows(window,(h,unused)=>{
             int pid; GetWindowThreadProcessId(h,out pid);
             if(pid!=p.Id || !IsWindowVisible(h))return true;
             var b=new StringBuilder(120);GetClassName(h,b,120);
@@ -32,8 +56,8 @@ public static class ClientMenu {
     }
     internal static bool IsOpen(bool buddy, string path) {
         try {
-            using(Process p=DailyClaim.FindClient(buddy,path)) return p!=null && !IsIconic(p.MainWindowHandle);
-        } catch {return false;}
+            using(Process p=DailyClaim.FindClient(buddy,path)) return p!=null && (!buddy || !IsIconic(p.MainWindowHandle));
+        } catch(InvalidOperationException){return !buddy;} catch {return false;}
     }
     internal sealed class Snapshot {
         internal readonly List<string> labels=new List<string>(), actions=new List<string>();
@@ -161,13 +185,13 @@ public static class ClientMenu {
     internal static bool IsSubmission(bool buddy,string action) {
         return buddy ? action=="立即领取" || action=="领取今日礼包" : action=="签到";
     }
-    internal static int Run(bool buddy,string executable,string marker,bool readOnly,bool visibleOnly) {
+    internal static int Run(bool buddy,string executable,string marker,bool readOnly,bool visibleOnly,bool showAgent=false) {
         string day=Assistant.Day;
         bool attempted=File.Exists(marker) && File.ReadAllText(marker)==day;
         readOnly=readOnly || visibleOnly || attempted;
         int step=0, scans=0;
         bool rotated=false,hadReceipt=false;
-        bool readable=false;
+        bool readable=false,missingAgent=false;
         var clock=Stopwatch.StartNew();
         long limit=visibleOnly?2800:45000;
         IntPtr bound=IntPtr.Zero;
@@ -177,13 +201,21 @@ public static class ClientMenu {
             try { p=DailyClaim.FindClient(buddy,executable); }
             catch(InvalidOperationException) {return DailyClaim.Ambiguous;}
             if(p==null || p.HasExited) {if(visibleOnly)break;continue;}
-            if(IsIconic(p.MainWindowHandle)) {
+            IntPtr window;
+            try {window=TargetWindow(p,buddy);} catch(InvalidOperationException){return DailyClaim.Ambiguous;}
+            missingAgent=!buddy && window==IntPtr.Zero;
+            if(window==IntPtr.Zero) {
+                if(bound!=IntPtr.Zero || visibleOnly)break;
+                continue;
+            }
+            if(IsIconic(window)) {
                 if(visibleOnly || bound!=IntPtr.Zero)break;
-                ShowWindowAsync(p.MainWindowHandle,9);
+                ShowWindowAsync(window,9);
                 Thread.Sleep(500);
                 continue;
             }
-            IntPtr render=Renderer(p);
+            if(showAgent && !buddy){SetForegroundWindow(window);return 20;}
+            IntPtr render=Renderer(p,window);
             if(render==IntPtr.Zero)continue;
             if(bound!=IntPtr.Zero && bound!=render)return step==3 ? DailyClaim.Sent : DailyClaim.Ambiguous;
             try {
@@ -228,7 +260,8 @@ public static class ClientMenu {
                 if(index<0||index!=view.actions.LastIndexOf(next)) return DailyClaim.Ambiguous;
                 IAccessible button=view.targets[index];
                 int role=Convert.ToInt32(button.get_accRole(0));
-                if((Convert.ToInt32(button.get_accState(0)) & 0x18001)!=0 || Renderer(p)!=render) return DailyClaim.Ambiguous;
+                if((Convert.ToInt32(button.get_accState(0)) & 0x18001)!=0 || TargetWindow(p,buddy)!=window ||
+                   Renderer(p,window)!=render) return DailyClaim.Ambiguous;
                 string actual=(button.get_accName(0)??"").Trim();
                 if(!(next=="用户头像" && role==(buddy?57:43)) && actual!=next &&
                     !(buddy && role==43 && StationName(actual)==next))return DailyClaim.Ambiguous;
@@ -243,7 +276,8 @@ public static class ClientMenu {
                 scans=0;
                 try{button.accDoDefaultAction(0);}catch{return final?DailyClaim.Sent:DailyClaim.Unknown;}
             } catch(COMException) {continue;}
+              catch(InvalidOperationException){return step==3?DailyClaim.Sent:DailyClaim.Ambiguous;}
         }
-        return step==3?DailyClaim.Sent:(attempted?DailyClaim.Attempted:readable?DailyClaim.Unknown:21);
+        return step==3?DailyClaim.Sent:(attempted?DailyClaim.Attempted:missingAgent?MissingAgent:readable?DailyClaim.Unknown:21);
     }
 }

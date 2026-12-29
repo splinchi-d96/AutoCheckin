@@ -36,6 +36,16 @@ internal static class Tests {
             Expect(!Assistant.Pending(0,day,"Both",now.AddHours(1)),"retry cap");
             Expect(Assistant.Pending(0,now.AddDays(1).ToString("yyyy-MM-dd"),"Both",now.AddDays(1)),"next day");
             Expect(Assistant.Pending(1,day,"Both",now),"independent schedule");
+            Expect(ClientMenu.IsAgentWindow("Chrome_WidgetWin_1","TRAE CN - Agent"),"TRAE Agent");
+            Expect(!ClientMenu.IsAgentWindow("Chrome_WidgetWin_1","TRAE CN") &&
+                   !ClientMenu.IsAgentWindow("Chrome_WidgetWin_1","project - TRAE CN") &&
+                   !ClientMenu.IsAgentWindow("Chrome_WidgetWin_1","TRAE CN - IDE") &&
+                   !ClientMenu.IsAgentWindow("Chrome_WidgetWin_1","TRAE CN - Agent - project") &&
+                   !ClientMenu.IsAgentWindow("Other","TRAE CN - Agent"),"reject IDE and launcher");
+            Assistant.Record(1,day,ClientMenu.MissingAgent);
+            Assistant.BeginAuto(1,day,now.AddMinutes(-11));
+            Expect(Assistant.Pending(1,day,"Both",now),"retry when Agent was missing");
+            File.Delete(Path.Combine(store,"auto-run-Trae.txt"));
             var panel=new Dashboard(false,true);
             Assistant.Write("auto-click","Both");
             panel.Item<ComboBox>("Choice").SelectedIndex=2;
@@ -97,6 +107,7 @@ internal static class Tests {
             Expect(DailyClaim.Reserve(Path.Combine(store,"attempt-WorkBuddy.txt"),day) && !DailyClaim.Reserve(Path.Combine(store,"attempt-WorkBuddy.txt"),day),"daily guard");
             return 0;
         } finally {
+            File.Delete(Path.Combine(store,"auto-run-Trae.txt"));
             File.Delete(Path.Combine(store,Assistant.AttemptKey(1)+".txt"));
             File.Delete(Path.Combine(store,"path-Trae.txt"));
             File.Delete(Path.Combine(store,"Trae CN.exe"));

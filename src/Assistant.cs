@@ -75,6 +75,7 @@ internal static class Assistant {
             case 19: return "已找到可用的签到按钮，尚未提交。";
             case 20: return "已打开客户端，请手动签到后确认。";
             case 21: return "客户端尚未提供菜单。请完全退出客户端，再由助手打开。";
+            case ClientMenu.MissingAgent: return "未找到 TRAE 的 Agent 主界面。请打开 Agent 后再检查。";
             case 22: return "未找到客户端，请在「每日设置」选择程序位置。";
             default: return "尚未获得今天的签到结果。";
         }
@@ -92,7 +93,7 @@ internal static class Assistant {
         if(!long.TryParse(prev[1],out last) || !int.TryParse(prev[2],out count)) return true;
         if(count>=2 || now.Ticks-last<TimeSpan.FromMinutes(10).Ticks) return false;
         int code=Code(i,day);
-        return code==0 || code==10 || (i==1 && (code==12 || code==14)) || code==15 || code==16 || code==17 || code==18 || code==19 || code==20 || code==21;
+        return code==0 || code==10 || (i==1 && (code==12 || code==14 || code==ClientMenu.MissingAgent)) || code==15 || code==16 || code==17 || code==18 || code==19 || code==20 || code==21;
     }
     internal static void BeginAuto(int i,string day,DateTime now) {
         string file="auto-run-"+ids[i];
@@ -146,9 +147,9 @@ internal static class Assistant {
             string client=ClientPaths.Find(i);
             if(client==null) return 22;
             if(mode!="peek") {
-                if(mode=="open" || !ClientMenu.IsOpen(i==0,client))
+                if((i==0 && mode=="open") || !ClientMenu.IsOpen(i==0,client))
                     Process.Start(new ProcessStartInfo(client,mode=="open" ? "" : "--force-renderer-accessibility"){WorkingDirectory=Path.GetDirectoryName(client),UseShellExecute=false});
-                if(mode=="open") return 20;
+                if(mode=="open" && i==0) return 20;
             }
             using(var worker=Process.Start(new ProcessStartInfo(exe,"--worker "+i+" "+mode+" "+day){UseShellExecute=false,CreateNoWindow=true})) {
                 if(worker.WaitForExit(mode=="peek"?5000:58000)) return worker.ExitCode;
@@ -166,14 +167,14 @@ internal static class Assistant {
             if(args.Length==4 && args[0]=="--worker") {
                 int index;
                 if (!Int32.TryParse(args[1],out index) || index<0 || index>=ids.Length) return 17;
-                if(args[2]!="claim" && args[2]!="check" && args[2]!="peek") return 17;
+                if(args[2]!="claim" && args[2]!="check" && args[2]!="peek" && !(index==1 && args[2]=="open")) return 17;
                 if(args[3]!=Day || (args[2]!="peek" && ConfirmedBy(index,Day)!="")) return 14;
                 string client=ClientPaths.Find(index);
                 if(client==null) return 22;
                 int result=17;
                 Thread thread=new Thread(delegate() {
                     try {result=ClientMenu.Run(index==0,client,Path.Combine(folder,AttemptKey(index)+".txt"),
-                                   args[2]!="claim",args[2]=="peek");}
+                                   args[2]!="claim",args[2]=="peek",args[2]=="open");}
                     catch {result=17;}
                 });
                 thread.SetApartmentState(ApartmentState.MTA); thread.Start(); thread.Join(); return result;
