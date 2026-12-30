@@ -28,6 +28,8 @@
     <Reference Include="System.Xaml" />
     <Reference Include="System.Xml" />
     <Reference Include="Accessibility" />
+    <Reference Include="UIAutomationClient" />
+    <Reference Include="UIAutomationTypes" />
     <Compile Include="src\Assistant.cs" />
     <Compile Include="src\ClientPaths.cs" />
     <Compile Include="src\ClientMenu.cs" />

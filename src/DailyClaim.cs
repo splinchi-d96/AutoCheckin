@@ -85,12 +85,13 @@ public static class DailyClaim
 
 
     // 在调用客户端之前落盘。即使调用超时，也不盲目重试。
-    public static bool Reserve(string path, string day)
+    public static bool Reserve(string path, string day, Func<bool> stillReady=null)
     {
         using (var stream = new FileStream(path,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None)) {
             byte[] bytes = System.Text.Encoding.ASCII.GetBytes(day);
+            byte[] old = null;
             if (stream.Length != 0) {
-                byte[] old = new byte[bytes.Length];
+                old = new byte[bytes.Length];
                 if (stream.Length != bytes.Length || stream.Read(old,0,old.Length) != old.Length) return false;
                 string last = System.Text.Encoding.ASCII.GetString(old);
                 DateTime parsed;
@@ -100,6 +101,14 @@ public static class DailyClaim
             stream.Position = 0;
             stream.Write(bytes,0,bytes.Length);
             stream.Flush(true);
+            // 写盘时失焦且尚未调用按钮，在同一把文件锁下还原原记录。
+            if(stillReady!=null && !stillReady()){
+                stream.Position=0;
+                if(old==null)stream.SetLength(0);
+                else stream.Write(old,0,old.Length);
+                stream.Flush(true);
+                return false;
+            }
             return true;
         }
     }

@@ -125,7 +125,7 @@ internal class Dashboard {
             if(ok) done++;
             bool checking=active==i;
             TextBlock label=(TextBlock)card.FindName("State");
-            label.Text=ok?"✓ 今日已签到":checking?"检查中…":code==19?"可以签到":code==15?"需要登录":"待确认";
+            label.Text=ok?"✓ 今日已签到":checking?"检查中…":code==19?"可以签到":code==15?"需要登录":code==ClientMenu.NotForeground?"未在前台":"待确认";
             label.Foreground=Color(ok?"#006553":checking?"#2456A1":"#88500D");
             ((Border)card.FindName("Badge")).Background=Color(ok?"#DDF5EB":checking?"#E5EFFC":"#FFF1D7");
             ((TextBlock)card.FindName("Detail")).Text=ok?source+" · 今天不会重复领取":checking?"正在核对客户端状态，请稍候。":Assistant.Detail(code);
@@ -172,10 +172,10 @@ internal class Dashboard {
                     string action=peek?"peek":mode=="check"?"check":enabled?"claim":"open";
                     if(peek && Process.GetProcessesByName(i==0?"WorkBuddy-app":"Trae CN").Length==0) continue;
                     active=i;
-                    Render(peek?"正在读取已打开页面，不会点击领取。":mode=="check"?"仅检查状态，不会提交签到。":"正在处理未确认的平台，请勿切换账号。");
+                    Render(peek?"正在读取已打开页面，不会点击领取。":mode=="check"?"将切到客户端检查状态，不会提交签到。":"将依次切到客户端，请稍候再切换窗口或账号。");
                     int code=await Task.Run(()=>Assistant.Work(i,action,day));
                     if(!peek || code==11 || code==19 || code==15) Assistant.Record(i,day,code);
-                    if(scheduledRun) summary+=Assistant.names[i]+" "+(code==11||code==13?"已签到":code==20?"已提醒":code==15?"需要登录":code==18?"检查超时":code==10?"未找到按钮":"待核对")+"  ";
+                    if(scheduledRun) summary+=Assistant.names[i]+" "+(code==11||code==13?"已签到":code==20?"已提醒":code==15?"需要登录":code==18?"检查超时":code==10?"未找到按钮":code==ClientMenu.NotForeground?"未在前台":"待核对")+"  ";
                 }
                 if(scheduledRun) {
                     Assistant.AutoNote(summary==""?"未发现待处理的平台。":summary);

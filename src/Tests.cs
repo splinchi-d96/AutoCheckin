@@ -31,12 +31,26 @@ internal static class Tests {
             Assistant.BeginAuto(0,day,now);
             Expect(!Assistant.Pending(0,day,"Both",now.AddMinutes(1)),"unlock cooldown");
             Expect(Assistant.Pending(0,day,"Both",now.AddMinutes(11)),"second chance");
+            Assistant.Record(0,day,ClientMenu.NotForeground);
+            Expect(Assistant.Pending(0,day,"Both",now.AddMinutes(11)) && Assistant.Read(Assistant.AttemptKey(0))=="","focus failure can retry");
+            Expect(ClientMenu.NeedsFocus(false,0) && ClientMenu.NeedsFocus(false,2) &&
+                   !ClientMenu.NeedsFocus(true,0) && !ClientMenu.NeedsFocus(false,3),"no activation on peek or receipt");
+            Expect(!ClientMenu.PrepareWindow(IntPtr.Zero) && !ClientMenu.InFront(IntPtr.Zero),"no missing target");
             Expect(!Assistant.Pending(0,day,"Off",now.AddMinutes(11)),"remind once");
             Assistant.BeginAuto(0,day,now.AddMinutes(11));
             Expect(!Assistant.Pending(0,day,"Both",now.AddHours(1)),"retry cap");
             Expect(Assistant.Pending(0,now.AddDays(1).ToString("yyyy-MM-dd"),"Both",now.AddDays(1)),"next day");
             Expect(Assistant.Pending(1,day,"Both",now),"independent schedule");
             Expect(ClientMenu.IsAgentWindow("Chrome_WidgetWin_1","TRAE CN - Agent"),"TRAE Agent");
+            const string appPath="/resources/app/out/vs/code/electron-browser/solo/solo-lite.html";
+            Expect(ClientMenu.IsAgentDocument("vscode-file://vscode-app/c:/App"+appPath) &&
+                   !ClientMenu.IsAgentDocument("https://example.org"+appPath) &&
+                   !ClientMenu.IsAgentDocument("vscode-file://vscode-app/c:/App"+appPath.Replace("/solo/","/workbench/")) &&
+                   !ClientMenu.IsAgentDocument(null),"Agent task document only");
+            string marker=Path.Combine(store,Assistant.AttemptKey(0)+".txt");
+            Expect(!DailyClaim.Reserve(marker,day,()=>false) && File.ReadAllText(marker)=="","lost focus before first click");
+            File.WriteAllText(marker,"2001-01-01");
+            Expect(!DailyClaim.Reserve(marker,day,()=>false) && File.ReadAllText(marker)=="2001-01-01","preserve prior day");
             Expect(!ClientMenu.IsAgentWindow("Chrome_WidgetWin_1","TRAE CN") &&
                    !ClientMenu.IsAgentWindow("Chrome_WidgetWin_1","project - TRAE CN") &&
                    !ClientMenu.IsAgentWindow("Chrome_WidgetWin_1","TRAE CN - IDE") &&

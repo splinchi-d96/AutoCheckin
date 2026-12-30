@@ -17,37 +17,112 @@ public static class ClientMenu {
     [DllImport("user32.dll")] static extern bool EnumWindows(ChildProc cb,IntPtr data);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetWindowText(IntPtr h,StringBuilder b,int n);
     [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]internal static extern bool AllowSetForegroundWindow(int processId);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetClassName(IntPtr hwnd,StringBuilder b,int n);
     [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")]static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")]static extern bool ShowWindowAsync(IntPtr h,int command);
     [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr hwnd,out int pid);
     internal const int MissingAgent=23;
+    internal const int NotForeground=24;
+    internal static bool NeedsFocus(bool peek,int step) {
+        // 静默预览及提交后的回执检查都不切换窗口。
+        return !peek && step!=3;
+    }
+    internal static bool InFront(IntPtr window) {
+        return window!=IntPtr.Zero && GetForegroundWindow()==window &&
+               IsWindowVisible(window) && !IsIconic(window);
+    }
+    // 只请求激活已验证的客户端。系统可能拒绝切换，必须核对前台句柄。
+    internal static bool PrepareWindow(IntPtr window) {
+        if(window==IntPtr.Zero || !IsWindowVisible(window))return false;
+        if(InFront(window))return true;
+        if(IsIconic(window)) {
+            ShowWindowAsync(window,9); // SW_RESTORE
+            for(int i=0;i<20 && IsIconic(window);i++)Thread.Sleep(75);
+            if(IsIconic(window))return false;
+        }
+        if(!InFront(window))SetForegroundWindow(window);
+        for(int i=0;i<40;i++) {
+            if(i==4 && !InFront(window) && IsWindowVisible(window) && !IsIconic(window)) {
+                try {
+                    var target=System.Windows.Automation.AutomationElement.FromHandle(window);
+                    if(target!=null) {
+                        if(!target.Current.IsKeyboardFocusable) {
+                            target=target.FindFirst(System.Windows.Automation.TreeScope.Descendants,
+                                new System.Windows.Automation.AndCondition(
+                                    new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty,System.Windows.Automation.ControlType.Document),
+                                    new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.IsKeyboardFocusableProperty,true)));
+                        }
+                        if(target!=null)target.SetFocus();
+                    }
+                } catch(InvalidOperationException) {} catch(COMException) {}
+                  catch(System.Windows.Automation.ElementNotAvailableException) {}
+            }
+            if(InFront(window)) {
+                Thread.Sleep(250);
+                return InFront(window);
+            }
+            Thread.Sleep(100);
+        }
+        return false;
+    }
     internal static bool IsAgentWindow(string cls,string title) {
         return cls=="Chrome_WidgetWin_1" && title=="TRAE CN - Agent";
     }
+    // Agent 打开任务后标题会随之变化。仅匹配已核实进程的顶层应用文档，
+    // 不使用任务名、项目内容或嵌入页面来选择操作目标。
+    internal static bool IsAgentDocument(string value) {
+        Uri uri;
+        return Uri.TryCreate(value,UriKind.Absolute,out uri) && uri.Scheme=="vscode-file" &&
+            uri.Host=="vscode-app" && uri.AbsolutePath.EndsWith(
+                "/resources/app/out/vs/code/electron-browser/solo/solo-lite.html",StringComparison.OrdinalIgnoreCase);
+    }
+    static bool HasAgentDocument(Process p,IntPtr window) {
+        IntPtr render=Renderer(p,window,true);
+        if(render==IntPtr.Zero)return false;
+        try {
+            Guid iid=typeof(IAccessible).GUID;
+            IAccessible root;
+            return AccessibleObjectFromWindow(render,0xfffffffc,ref iid,out root)==0 && root!=null &&
+                Convert.ToInt32(root.get_accRole(0))==15 && IsAgentDocument(root.get_accValue(0));
+        } catch(COMException){return false;}
+    }
     // TRAE 的 Agent、IDE 和启动窗口共用一个进程，主窗口会随焦点变化。
-    internal static IntPtr TargetWindow(Process p,bool buddy) {
+    internal static IntPtr TargetWindow(Process p,bool buddy,bool allowRestore=false) {
         if(buddy)return p.MainWindowHandle;
         int id=p.Id;
         var found=new List<IntPtr>();
+        var possible=new List<IntPtr>();
+        var minimized=new List<IntPtr>();
         if(!EnumWindows((h,unused)=>{
             int pid;GetWindowThreadProcessId(h,out pid);
             if(pid!=id || !IsWindowVisible(h))return true;
             var cls=new StringBuilder(64);var title=new StringBuilder(96);
             GetClassName(h,cls,cls.Capacity);GetWindowText(h,title,title.Capacity);
             if(IsAgentWindow(cls.ToString(),title.ToString()))found.Add(h);
+            else if(cls.ToString()=="Chrome_WidgetWin_1") {
+                possible.Add(h);
+                if(allowRestore && IsIconic(h) && title.Length>0 && title.ToString()!="TRAE CN" &&
+                   !title.ToString().EndsWith(" - TRAE CN",StringComparison.OrdinalIgnoreCase))minimized.Add(h);
+            }
             return true;
         },IntPtr.Zero))return IntPtr.Zero;
+        foreach(var h in possible)if(HasAgentDocument(p,h))found.Add(h);
+        // 最小化后 Chromium 可能撤掉文档窗口。仅恢复唯一候选，再重新核实
+        // 文档；候选句柄本身不能用于读取账号或点击。
+        if(found.Count==0 && minimized.Count==1 && IsIconic(minimized[0]))
+            ShowWindowAsync(minimized[0],9);
         if(found.Count>1)throw new InvalidOperationException("Multiple TRAE Agent windows");
         return found.Count==1?found[0]:IntPtr.Zero;
     }
-    internal static IntPtr Renderer(Process p,IntPtr window) {
+    internal static IntPtr Renderer(Process p,IntPtr window,bool identifyOnly=false) {
         if(window==IntPtr.Zero)return IntPtr.Zero;
         var windows=new List<IntPtr>();
         EnumChildWindows(window,(h,unused)=>{
             int pid; GetWindowThreadProcessId(h,out pid);
-            if(pid!=p.Id || !IsWindowVisible(h))return true;
+            if(pid!=p.Id || (!identifyOnly && !IsWindowVisible(h)))return true;
             var b=new StringBuilder(120);GetClassName(h,b,120);
             if(b.ToString()=="Chrome_RenderWidgetHostHWND")windows.Add(h);
             return true;
@@ -56,8 +131,8 @@ public static class ClientMenu {
     }
     internal static bool IsOpen(bool buddy, string path) {
         try {
-            using(Process p=DailyClaim.FindClient(buddy,path)) return p!=null && (!buddy || !IsIconic(p.MainWindowHandle));
-        } catch(InvalidOperationException){return !buddy;} catch {return false;}
+            using(Process p=DailyClaim.FindClient(buddy,path)) return p!=null;
+        } catch(InvalidOperationException){return true;} catch {return false;}
     }
     internal sealed class Snapshot {
         internal readonly List<string> labels=new List<string>(), actions=new List<string>();
@@ -185,16 +260,17 @@ public static class ClientMenu {
     internal static bool IsSubmission(bool buddy,string action) {
         return buddy ? action=="立即领取" || action=="领取今日礼包" : action=="签到";
     }
-    internal static int Run(bool buddy,string executable,string marker,bool readOnly,bool visibleOnly,bool showAgent=false) {
+    internal static int Run(bool buddy,string executable,string marker,bool readOnly,bool visibleOnly,bool openOnly=false) {
         string day=Assistant.Day;
         bool attempted=File.Exists(marker) && File.ReadAllText(marker)==day;
         readOnly=readOnly || visibleOnly || attempted;
         int step=0, scans=0;
         bool rotated=false,hadReceipt=false;
-        bool readable=false,missingAgent=false;
+        bool readable=false,missingAgent=false,allowRestore=!visibleOnly;
         var clock=Stopwatch.StartNew();
         long limit=visibleOnly?2800:45000;
         IntPtr bound=IntPtr.Zero;
+        IntPtr activated=IntPtr.Zero;
         while(clock.ElapsedMilliseconds<limit) {
             Thread.Sleep(550);
             Process p;
@@ -202,19 +278,22 @@ public static class ClientMenu {
             catch(InvalidOperationException) {return DailyClaim.Ambiguous;}
             if(p==null || p.HasExited) {if(visibleOnly)break;continue;}
             IntPtr window;
-            try {window=TargetWindow(p,buddy);} catch(InvalidOperationException){return DailyClaim.Ambiguous;}
+            try {window=TargetWindow(p,buddy,allowRestore);} catch(InvalidOperationException){return DailyClaim.Ambiguous;}
+            allowRestore=false;
             missingAgent=!buddy && window==IntPtr.Zero;
             if(window==IntPtr.Zero) {
                 if(bound!=IntPtr.Zero || visibleOnly)break;
                 continue;
             }
-            if(IsIconic(window)) {
-                if(visibleOnly || bound!=IntPtr.Zero)break;
-                ShowWindowAsync(window,9);
-                Thread.Sleep(500);
-                continue;
-            }
-            if(showAgent && !buddy){SetForegroundWindow(window);return 20;}
+            if(NeedsFocus(visibleOnly,step)) {
+                // 同一次检查只主动切换一次。用户随后切走时不争抢焦点。
+                if(activated==IntPtr.Zero) {
+                    if(!PrepareWindow(window))return attempted?DailyClaim.Attempted:NotForeground;
+                    activated=window;
+                }
+                if(activated!=window || !InFront(window))return attempted?DailyClaim.Attempted:NotForeground;
+                if(openOnly)return 20;
+            } else if(IsIconic(window))break;
             IntPtr render=Renderer(p,window);
             if(render==IntPtr.Zero)continue;
             if(bound!=IntPtr.Zero && bound!=render)return step==3 ? DailyClaim.Sent : DailyClaim.Ambiguous;
@@ -265,15 +344,21 @@ public static class ClientMenu {
                 string actual=(button.get_accName(0)??"").Trim();
                 if(!(next=="用户头像" && role==(buddy?57:43)) && actual!=next &&
                     !(buddy && role==43 && StationName(actual)==next))return DailyClaim.Ambiguous;
+                // 遍历控件期间有可能切换窗口。失焦时不能占用当天的提交机会。
+                if(!InFront(window))return attempted?DailyClaim.Attempted:NotForeground;
                 bound=render;
                 if(final) {
-                    if(readOnly || day!=Assistant.Day || !DailyClaim.Reserve(marker,day))return DailyClaim.Attempted;
+                    if(readOnly || day!=Assistant.Day)return DailyClaim.Attempted;
+                    bool lost=false;
+                    if(!DailyClaim.Reserve(marker,day,()=>{lost=!InFront(window);return !lost;}))
+                        return lost?NotForeground:DailyClaim.Attempted;
                     hadReceipt=view.rewardReceived;
                     step=3;limit=clock.ElapsedMilliseconds+8500;
                 } else {
                     step=next=="Buddy 加油站"||next=="Buddy加油站"||next=="每日签到"?2:1;
                 }
                 scans=0;
+                if(!final && !InFront(window))return attempted?DailyClaim.Attempted:NotForeground;
                 try{button.accDoDefaultAction(0);}catch{return final?DailyClaim.Sent:DailyClaim.Unknown;}
             } catch(COMException) {continue;}
               catch(InvalidOperationException){return step==3?DailyClaim.Sent:DailyClaim.Ambiguous;}
