@@ -83,6 +83,26 @@ internal static class Tests {
             panel.window.ShowActivated=false;
             panel.window.Left=-12000;panel.window.Top=-12000;panel.window.WindowStartupLocation=WindowStartupLocation.Manual;
             panel.window.Show();
+            Expect(ClientMenu.ShouldClose("claim",DailyClaim.Confirmed,true) &&
+                   ClientMenu.ShouldClose("claim",DailyClaim.Already,true),"only verified claims");
+            Expect(!ClientMenu.ShouldClose("claim",DailyClaim.Confirmed,false) &&
+                   !ClientMenu.ShouldClose("claim",DailyClaim.Already,false),"preserve existing windows");
+            foreach(string mode in new[]{"check","open","peek"})
+                Expect(!ClientMenu.ShouldClose(mode,DailyClaim.Confirmed,true),"no auto-close on "+mode);
+            foreach(int code in new[]{10,12,14,15,16,17,18,19,20,21,22,23,24})
+                Expect(!ClientMenu.ShouldClose("claim",code,true),"preserve on failure "+code);
+            // 隔离的第二个测试窗口接收正常关闭消息，原窗口应保持可用。
+            var secondary=new Window{ShowActivated=false,ShowInTaskbar=false,Left=-12000,Top=-12000,
+                                     WindowStartupLocation=WindowStartupLocation.Manual,Width=100,Height=100};
+            secondary.Show();
+            var handle=new System.Windows.Interop.WindowInteropHelper(secondary).Handle;
+            using(var current=System.Diagnostics.Process.GetCurrentProcess()) {
+                Expect(!ClientMenu.LaunchedClient(true,null,current),"no launch proof");
+                Expect(!ClientMenu.RequestClose(handle,-1),"wrong process");
+                Expect(ClientMenu.RequestClose(handle,current.Id),"normal close");
+            }
+            secondary.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.ContextIdle,new Action(delegate {}));
+            Expect(!secondary.IsVisible && panel.window.IsVisible,"close only matching test window");
             panel.Render(null);
             // 不进入消息循环，不触发外部客户端检查。
             panel.window.UpdateLayout();

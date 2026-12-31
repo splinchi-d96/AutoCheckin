@@ -17,8 +17,8 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyTitle("AutoCheckin")]
 [assembly: AssemblyDescription("WorkBuddy 与 TRAE 国内版每日签到助手")]
 [assembly: AssemblyProduct("AutoCheckin")]
-[assembly: AssemblyVersion("0.1.1.0")]
-[assembly: AssemblyFileVersion("0.1.1.0")]
+[assembly: AssemblyVersion("0.1.2.0")]
+[assembly: AssemblyFileVersion("0.1.2.0")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 AutoCheckin contributors")]
 
 internal static class Assistant {
@@ -145,12 +145,6 @@ internal static class Assistant {
     internal static int Work(int i,string mode,string day) {
         if(ConfirmedBy(i,day)!="" || day!=Day) return 11;
         try {
-            string client=ClientPaths.Find(i);
-            if(client==null) return 22;
-            if(mode!="peek") {
-                if(!ClientMenu.IsOpen(i==0,client))
-                    Process.Start(new ProcessStartInfo(client,mode=="open" ? "" : "--force-renderer-accessibility"){WorkingDirectory=Path.GetDirectoryName(client),UseShellExecute=false});
-            }
             using(var worker=Process.Start(new ProcessStartInfo(exe,"--worker "+i+" "+mode+" "+day){UseShellExecute=false,CreateNoWindow=true})) {
                 if(mode!="peek")ClientMenu.AllowSetForegroundWindow(worker.Id);
                 if(worker.WaitForExit(mode=="peek"?5000:58000)) return worker.ExitCode;
@@ -175,7 +169,7 @@ internal static class Assistant {
                 int result=17;
                 Thread thread=new Thread(delegate() {
                     try {result=ClientMenu.Run(index==0,client,Path.Combine(folder,AttemptKey(index)+".txt"),
-                                   args[2]!="claim",args[2]=="peek",args[2]=="open");}
+                                   args[2]);}
                     catch {result=17;}
                 });
                 thread.SetApartmentState(ApartmentState.MTA); thread.Start(); thread.Join(); return result;

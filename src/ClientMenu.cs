@@ -21,6 +21,8 @@ public static class ClientMenu {
     [DllImport("user32.dll")]internal static extern bool AllowSetForegroundWindow(int processId);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetClassName(IntPtr hwnd,StringBuilder b,int n);
     [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")]static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern bool PostMessage(IntPtr h,uint message,IntPtr wParam,IntPtr lParam);
     [DllImport("user32.dll")]static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")]static extern bool ShowWindowAsync(IntPtr h,int command);
     [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr hwnd,out int pid);
@@ -260,10 +262,54 @@ public static class ClientMenu {
     internal static bool IsSubmission(bool buddy,string action) {
         return buddy ? action=="立即领取" || action=="领取今日礼包" : action=="签到";
     }
-    internal static int Run(bool buddy,string executable,string marker,bool readOnly,bool visibleOnly,bool openOnly=false) {
+    internal static bool ShouldClose(string mode,int result,bool launchedHere) {
+        return launchedHere && mode=="claim" && (result==DailyClaim.Confirmed || result==DailyClaim.Already);
+    }
+
+    // WorkBuddy.exe 会启动版本目录中的 WorkBuddy-app.exe。后台已有实例、
+    // 其他进程或无法核实启动关系时均保留窗口。
+    internal static bool LaunchedClient(bool buddy,Process launcher,Process client) {
+        if(launcher==null || client==null || client.HasExited)return false;
+        if(launcher.Id==client.Id)return !launcher.HasExited;
+        if(!buddy || client.StartTime.ToUniversalTime()<launcher.StartTime.ToUniversalTime())return false;
+        using(var info=new System.Management.ManagementObject("Win32_Process.Handle='"+client.Id+"'")) {
+            info.Options.Timeout=TimeSpan.FromSeconds(2);
+            return Convert.ToInt32(info["ParentProcessId"])==launcher.Id;
+        }
+    }
+    internal static bool RequestClose(IntPtr window,int pid) {
+        int actual;
+        if(window==IntPtr.Zero || !IsWindowVisible(window) || !IsWindowEnabled(window) ||
+           GetWindowThreadProcessId(window,out actual)==0 || actual!=pid)return false;
+        // WM_CLOSE 等同于请求关闭这一个窗口，保存提示、取消和最小化到托盘由客户端处理。
+        return PostMessage(window,0x0010,IntPtr.Zero,IntPtr.Zero);
+    }
+    static void CloseAfterReceipt(bool buddy,Process launcher,Process client,IntPtr window,IntPtr render) {
+        try {
+            if(!LaunchedClient(buddy,launcher,client))return;
+            client.Refresh();
+            if(TargetWindow(client,buddy)!=window || Renderer(client,window)!=render)return;
+            RequestClose(window,client.Id);
+        } catch(Exception) {
+            // 关闭失败不改变已识别到的签到结果，也不重试或强制退出。
+        }
+    }
+    internal static int Run(bool buddy,string executable,string marker,string mode) {
+        Process launcher=null;
+        try {
+            if(mode!="peek" && !IsOpen(buddy,executable)) {
+                launcher=Process.Start(new ProcessStartInfo(executable,mode=="open"?"":"--force-renderer-accessibility"){
+                    WorkingDirectory=Path.GetDirectoryName(executable),UseShellExecute=false
+                });
+            }
+            return Inspect(buddy,executable,marker,mode,launcher);
+        } finally {if(launcher!=null)launcher.Dispose();}
+    }
+    static int Inspect(bool buddy,string executable,string marker,string mode,Process launcher) {
+        bool visibleOnly=mode=="peek",openOnly=mode=="open";
         string day=Assistant.Day;
         bool attempted=File.Exists(marker) && File.ReadAllText(marker)==day;
-        readOnly=readOnly || visibleOnly || attempted;
+        bool readOnly=mode!="claim" || attempted;
         int step=0, scans=0;
         bool rotated=false,hadReceipt=false;
         bool readable=false,missingAgent=false,allowRestore=!visibleOnly;
@@ -309,8 +355,12 @@ public static class ClientMenu {
                 readable=true;
                 if(next=="#login")return DailyClaim.Login;
                 if(next=="#ambiguous")return DailyClaim.Ambiguous;
-                if(next=="#done" || view.dailyConfirmed)return step==3?DailyClaim.Confirmed:DailyClaim.Already;
-                if(buddy && step==3 && view.rewardReceived && !hadReceipt)return DailyClaim.Confirmed;
+                if(next=="#done" || view.dailyConfirmed || (buddy && step==3 && view.rewardReceived && !hadReceipt)) {
+                    int result=step==3?DailyClaim.Confirmed:DailyClaim.Already;
+                    if(ShouldClose(mode,result,launcher!=null) && window==activated && day==Assistant.Day)
+                        CloseAfterReceipt(buddy,launcher,p,window,render);
+                    return result;
+                }
                 // 菜单可能仅切换到侧栏轮播。只有同一活动内的标题、每日说明、
                 // 有效期和唯一领取按钮均匹配时才提交。分页圆点只用于切换卡片。
                 if(buddy && step==2 && next=="#wait" && !view.labels.Contains("领取今日礼包") &&
