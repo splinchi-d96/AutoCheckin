@@ -81,18 +81,24 @@ public static class ClientMenu {
             uri.Host=="vscode-app" && uri.AbsolutePath.EndsWith(
                 "/resources/app/out/vs/code/electron-browser/solo/solo-lite.html",StringComparison.OrdinalIgnoreCase);
     }
-    static bool HasAgentDocument(Process p,IntPtr window) {
+    static bool HasAgentDocument(Process p,IntPtr window,ref bool empty) {
         IntPtr render=Renderer(p,window,true);
         if(render==IntPtr.Zero)return false;
         try {
             Guid iid=typeof(IAccessible).GUID;
             IAccessible root;
-            return AccessibleObjectFromWindow(render,0xfffffffc,ref iid,out root)==0 && root!=null &&
-                Convert.ToInt32(root.get_accRole(0))==15 && IsAgentDocument(root.get_accValue(0));
+            if(AccessibleObjectFromWindow(render,0xfffffffc,ref iid,out root)!=0 || root==null)return false;
+            if(root.accChildCount==0)empty=true;
+            return Convert.ToInt32(root.get_accRole(0))==15 && IsAgentDocument(root.get_accValue(0));
         } catch(COMException){return false;}
     }
     // TRAE 的 Agent、IDE 和启动窗口共用一个进程，主窗口会随焦点变化。
-    internal static IntPtr TargetWindow(Process p,bool buddy,bool allowRestore=false) {
+    internal static IntPtr TargetWindow(Process p,bool buddy) {
+        bool ignored;
+        return TargetWindow(p,buddy,false,out ignored);
+    }
+    static IntPtr TargetWindow(Process p,bool buddy,bool allowRestore,out bool empty) {
+        empty=false;
         if(buddy)return p.MainWindowHandle;
         int id=p.Id;
         var found=new List<IntPtr>();
@@ -111,7 +117,7 @@ public static class ClientMenu {
             }
             return true;
         },IntPtr.Zero))return IntPtr.Zero;
-        foreach(var h in possible)if(HasAgentDocument(p,h))found.Add(h);
+        foreach(var h in possible)if(HasAgentDocument(p,h,ref empty))found.Add(h);
         // 最小化后 Chromium 可能撤掉文档窗口。仅恢复唯一候选，再重新核实
         // 文档；候选句柄本身不能用于读取账号或点击。
         if(found.Count==0 && minimized.Count==1 && IsIconic(minimized[0]))
@@ -145,6 +151,7 @@ public static class ClientMenu {
         internal bool rewardReceived;
         internal IAccessible signButton;
         internal IAccessible dailyCardButton,stationDot;
+        internal bool stationActive;
         readonly List<IAccessible> cardButtons=new List<IAccessible>();
         int cardTitles,cardDaily,cardTerms;
         readonly List<IAccessible> signCandidates=new List<IAccessible>();
@@ -227,6 +234,7 @@ public static class ClientMenu {
             if(isStation && role==43 && w<32 && h<12 && x-left<width/4 && y-top>height/2 && (flags&1)==0) {
                 if(stationDot!=null)truncated=true;
                 stationDot=a;
+                stationActive=ActiveDot(w,h);
             }
             if(isStation && role==43 && (!stationEntry || w<32 || h<12 || x-left>=width/3))return;
             if(isStation && role==41 && (y-top>height*0.72 && x-left<width/4))return;
@@ -255,6 +263,24 @@ public static class ClientMenu {
     }
     internal static bool IsBuddyCard(int count,int titles,int daily,int terms,int buttons) {
         return count<=30 && titles==1 && daily==1 && terms==1 && buttons==1;
+    }
+    internal static bool ActiveDot(int width,int height) {
+        return height>0 && width>=2*height && width<32 && height<12;
+    }
+    internal static string CardRoute(int step,string next,bool account,bool card,bool dot,bool active,bool rotated) {
+        if(step==3 || (next!="用户头像" && next!="#wait"))return next;
+        // 部分版本账户菜单没有加油站，先收起菜单再使用侧栏。
+        if(account)return step==1 && dot && next=="#wait"?"用户头像":next;
+        if(card && (!dot || active))return "立即领取";
+        if(dot && !active && !rotated)return "Buddy加油站";
+        return next;
+    }
+    static bool StillDailyCard(IAccessible dot) {
+        if(dot==null)return true;
+        int x,y,w,h;
+        dot.accLocation(out x,out y,out w,out h,0);
+        return ActiveDot(w,h) && StationName((dot.get_accName(0)??"").Trim())!=null &&
+               (Convert.ToInt32(dot.get_accState(0)) & 0x18001)==0;
     }
     internal static bool IsSignCard(int count,int titles,int terms,int receipts,int candidates) {
         return count<=26 && titles==1 && terms==1 && receipts==0 && candidates==1;
@@ -312,7 +338,7 @@ public static class ClientMenu {
         bool readOnly=mode!="claim" || attempted;
         int step=0, scans=0;
         bool rotated=false,hadReceipt=false;
-        bool readable=false,missingAgent=false,allowRestore=!visibleOnly;
+        bool readable=false,missingAgent=false,emptyWindow=false,allowRestore=!visibleOnly;
         var clock=Stopwatch.StartNew();
         long limit=visibleOnly?2800:45000;
         IntPtr bound=IntPtr.Zero;
@@ -324,9 +350,9 @@ public static class ClientMenu {
             catch(InvalidOperationException) {return DailyClaim.Ambiguous;}
             if(p==null || p.HasExited) {if(visibleOnly)break;continue;}
             IntPtr window;
-            try {window=TargetWindow(p,buddy,allowRestore);} catch(InvalidOperationException){return DailyClaim.Ambiguous;}
+            try {window=TargetWindow(p,buddy,allowRestore,out emptyWindow);} catch(InvalidOperationException){return DailyClaim.Ambiguous;}
             allowRestore=false;
-            missingAgent=!buddy && window==IntPtr.Zero;
+            missingAgent=!buddy && window==IntPtr.Zero && !emptyWindow;
             if(window==IntPtr.Zero) {
                 if(bound!=IntPtr.Zero || visibleOnly)break;
                 continue;
@@ -361,17 +387,17 @@ public static class ClientMenu {
                         CloseAfterReceipt(buddy,launcher,p,window,render);
                     return result;
                 }
-                // 菜单可能仅切换到侧栏轮播。只有同一活动内的标题、每日说明、
-                // 有效期和唯一领取按钮均匹配时才提交。分页圆点只用于切换卡片。
-                if(buddy && step==2 && next=="#wait" && !view.labels.Contains("领取今日礼包") &&
-                   !view.labels.Contains("已签到") && scans>=2) {
-                    if(view.dailyCardButton!=null) {
-                        next="立即领取";
-                        view.actions.Add(next);view.targets.Add(view.dailyCardButton);
-                    } else if(!rotated && view.stationDot!=null) {
-                        next="Buddy加油站";rotated=true;
-                        view.actions.Add(next);view.targets.Add(view.stationDot);
+                // 新版左下角轮播可独立于账户菜单，分页圆点只切换卡片。
+                if(buddy && step!=3 && !view.labels.Contains("领取今日礼包") && !view.labels.Exists(DailyClaim.CompletionLabel)) {
+                    string route=CardRoute(step,next,view.labels.Contains("退出登录") || view.labels.Contains("积分余额"),
+                        view.dailyCardButton!=null,view.stationDot!=null,view.stationActive,rotated);
+                    if(route=="立即领取") {
+                        view.actions.Add(route);view.targets.Add(view.dailyCardButton);
+                    } else if(route=="Buddy加油站" && route!=next) {
+                        rotated=true;
+                        view.actions.Add(route);view.targets.Add(view.stationDot);
                     }
+                    next=route;
                 }
                 if(!buddy && view.signButton!=null && step!=3 && !view.dailyConfirmed) {
                     view.actions.Add("签到");view.targets.Add(view.signButton);
@@ -399,13 +425,14 @@ public static class ClientMenu {
                 bound=render;
                 if(final) {
                     if(readOnly || day!=Assistant.Day)return DailyClaim.Attempted;
+                    if(next=="立即领取" && !StillDailyCard(view.stationDot)){rotated=false;continue;}
                     bool lost=false;
                     if(!DailyClaim.Reserve(marker,day,()=>{lost=!InFront(window);return !lost;}))
                         return lost?NotForeground:DailyClaim.Attempted;
                     hadReceipt=view.rewardReceived;
                     step=3;limit=clock.ElapsedMilliseconds+8500;
                 } else {
-                    step=next=="Buddy 加油站"||next=="Buddy加油站"||next=="每日签到"?2:1;
+                    step=next=="Buddy 加油站"||next=="Buddy加油站"||next=="每日签到"||(step==1 && next=="用户头像")?2:1;
                 }
                 scans=0;
                 if(!final && !InFront(window))return attempted?DailyClaim.Attempted:NotForeground;

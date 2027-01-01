@@ -175,7 +175,7 @@ internal class Dashboard {
                     Render(peek?"正在读取已打开页面，不会点击领取。":mode=="check"?"将切到客户端检查状态，不会提交签到。":"将依次切到客户端，请稍候再切换窗口或账号。");
                     int code=await Task.Run(()=>Assistant.Work(i,action,day));
                     if(!peek || code==11 || code==19 || code==15) Assistant.Record(i,day,code);
-                    if(scheduledRun) summary+=Assistant.names[i]+" "+(code==11||code==13?"已签到":code==20?"已提醒":code==15?"需要登录":code==18?"检查超时":code==10?"未找到按钮":code==ClientMenu.NotForeground?"未在前台":"待核对")+"  ";
+                    if(scheduledRun) summary+=Assistant.names[i]+" "+(code==11||code==13?"已签到":code==20?"已提醒":code==15?"需要登录":code==18?"检查超时":code==10?"未找到按钮":code==21?"无法读取页面":code==ClientMenu.MissingAgent?"未打开 Agent":code==ClientMenu.NotForeground?"未在前台":"待核对")+"  ";
                 }
                 if(scheduledRun) {
                     Assistant.AutoNote(summary==""?"未发现待处理的平台。":summary);

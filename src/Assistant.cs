@@ -74,7 +74,7 @@ internal static class Assistant {
             case 18: return "上次检查超时，请在客户端核对。";
             case 19: return "已找到可用的签到按钮，尚未提交。";
             case 20: return "已打开客户端，请手动签到后确认。";
-            case 21: return "客户端尚未提供菜单。请完全退出客户端，再由助手打开。";
+            case 21: return "无法读取客户端页面。请保存工作并退出客户端，再由助手打开。";
             case ClientMenu.MissingAgent: return "未找到 TRAE 的 Agent 主界面。请打开 Agent 后再检查。";
             case ClientMenu.NotForeground: return "客户端未保持在前台，本次未提交。请切回客户端后再试。";
             case 22: return "未找到客户端，请在「每日设置」选择程序位置。";

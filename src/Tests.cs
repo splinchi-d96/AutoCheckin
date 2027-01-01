@@ -123,6 +123,16 @@ internal static class Tests {
             Expect(DailyClaim.Next(false,new[]{"每日签到","退出登录"},new[]{"每日签到"},1)=="每日签到","claim");
             Expect(ClientMenu.IsDailyReceipt(16,1,1,1),"TRAE receipt");
             Expect(ClientMenu.IsBuddyCard(17,1,1,1,1),"daily points card");
+            Expect(ClientMenu.ActiveDot(16,6) && !ClientMenu.ActiveDot(6,6),"active station indicator");
+            Expect(DailyClaim.CompletionLabel("今日已领取") && DailyClaim.CompletionLabel("签到成功") &&
+                   !DailyClaim.CompletionLabel("领取今日礼包"),"do not submit again on receipt");
+            Expect(ClientMenu.CardRoute(0,"用户头像",false,false,true,false,false)=="Buddy加油站","open carousel directly");
+            Expect(ClientMenu.CardRoute(0,"用户头像",false,true,true,true,false)=="立即领取","direct daily card");
+            Expect(ClientMenu.CardRoute(1,"#wait",true,true,true,true,false)=="用户头像","dismiss menu without station");
+            Expect(ClientMenu.CardRoute(2,"#wait",false,true,true,true,true)=="立即领取","active daily reward");
+            Expect(ClientMenu.CardRoute(2,"#wait",false,true,true,false,true)=="#wait" &&
+                   ClientMenu.CardRoute(3,"#wait",false,true,true,true,true)=="#wait" &&
+                   ClientMenu.CardRoute(0,"#login",false,true,true,true,false)=="#login","inactive or finished");
             Expect(!ClientMenu.IsBuddyCard(17,1,0,1,1) && !ClientMenu.IsBuddyCard(17,0,1,1,1) &&
                    !ClientMenu.IsBuddyCard(17,1,1,0,1) && !ClientMenu.IsBuddyCard(17,1,1,1,2) &&
                    !ClientMenu.IsBuddyCard(50,1,1,1,1),"ignore unrelated promotion");

@@ -56,6 +56,9 @@ public static class DailyClaim
     }
 
 
+    internal static bool CompletionLabel(string label) {
+        return Array.IndexOf(TodayDone,label)>=0 || Array.IndexOf(Done,label)>=0;
+    }
     internal static bool IsLabel(string label) {
         if(label==Gift || label==Sign)return true;
         foreach(var words in new[]{Avatars,TodayDone,Done,LoginHints,AccountHints,GiftHints})
