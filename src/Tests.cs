@@ -35,7 +35,25 @@ internal static class Tests {
             Expect(Assistant.Pending(0,day,"Both",now.AddMinutes(11)) && Assistant.Read(Assistant.AttemptKey(0))=="","focus failure can retry");
             Expect(ClientMenu.NeedsFocus(false,0) && ClientMenu.NeedsFocus(false,2) &&
                    !ClientMenu.NeedsFocus(true,0) && !ClientMenu.NeedsFocus(false,3),"no activation on peek or receipt");
-            Expect(!ClientMenu.PrepareWindow(IntPtr.Zero) && !ClientMenu.InFront(IntPtr.Zero),"no missing target");
+            var guard=new ClientMenu.FocusGuard();
+            Expect(!guard.Prepare(IntPtr.Zero,0,s=>{}) && !ClientMenu.InFront(IntPtr.Zero),"no missing target");
+            Expect(guard.Begin(7) && guard.Begin(7) && guard.Begin(7) && !guard.Begin(7),"three attempts across all steps");
+            Expect(!guard.Sample(true,0) && !guard.Sample(true,690) && !guard.Sample(false,695) &&
+                   !guard.Sample(true,700) && !guard.Sample(true,1399) && guard.Sample(true,1400),"stable foreground after interruption");
+            guard.Lost();
+            Expect(!guard.Ready,"discard stale snapshot after focus loss");
+            var interrupted=new ClientMenu.FocusGuard();
+            Expect(interrupted.Begin(8) && !interrupted.Begin(9) && !interrupted.Begin(null),"respect new input");
+            Expect(ClientMenu.StartupDelay(2)==20 && ClientMenu.StartupDelay(21)==9 &&
+                   ClientMenu.StartupDelay(30)==0 && ClientMenu.StartupDelay(5000)==0,"only wait for a fresh desktop");
+            string resultText;
+            Expect(!ClientMenu.ReadWithin(()=>{System.Threading.Thread.Sleep(150);return "late";},20,out resultText) &&
+                   resultText==null,"discard slow read");
+            Expect(ClientMenu.ReadWithin(()=>"ok",1000,out resultText) && resultText=="ok","recover from slow read");
+            string trace=Path.Combine(store,"window-trace.log");
+            File.WriteAllText(trace,new string('a',128*1024));
+            Assistant.Trace(0,"前台已稳定");
+            Expect(File.Exists(trace+".1") && File.ReadAllText(trace).Contains("[WorkBuddy] 前台已稳定"),"trace rotation");
             Expect(!Assistant.Pending(0,day,"Off",now.AddMinutes(11)),"remind once");
             Assistant.BeginAuto(0,day,now.AddMinutes(11));
             Expect(!Assistant.Pending(0,day,"Both",now.AddHours(1)),"retry cap");
@@ -156,6 +174,8 @@ internal static class Tests {
             File.Delete(Path.Combine(store,"path-Trae.txt"));
             File.Delete(Path.Combine(store,"Trae CN.exe"));
             foreach(string file in new[]{"auto-run-WorkBuddy","last-reminder","auto-click","checked-WorkBuddy","checked-Trae","result-WorkBuddy","result-Trae","attempt-Trae","attempt-WorkBuddy"}) File.Delete(Path.Combine(store,file+".txt"));
+            File.Delete(Path.Combine(store,"window-trace.log"));
+            File.Delete(Path.Combine(store,"window-trace.log.1"));
             Directory.Delete(store);
         }
     }

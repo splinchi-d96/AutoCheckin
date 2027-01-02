@@ -104,7 +104,20 @@ internal static class Assistant {
         Write(file,day+"|"+now.Ticks+"|"+(count+1));
     }
     internal static void AutoNote(string message) {
+        Trace(-1,message);
         Write("auto-status",DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss",CultureInfo.InvariantCulture)+"  "+message);
+    }
+    // 只写固定阶段、耗时、状态码，不保存窗口标题、页面文本或异常消息。
+    internal static void Trace(int i,string stage) {
+        try {
+            string path=Path.Combine(folder,"window-trace.log");
+            if(File.Exists(path) && new FileInfo(path).Length>=128*1024) {
+                if(File.Exists(path+".1")) File.Replace(path,path+".1",null);
+                else File.Move(path,path+".1");
+            }
+            File.AppendAllText(path,DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff",CultureInfo.InvariantCulture)+
+                " ["+(i<0?"自动":ids[i])+"] "+stage+Environment.NewLine,Encoding.UTF8);
+        } catch(IOException) {} catch(UnauthorizedAccessException) {}
     }
 
     static readonly string sid=WindowsIdentity.GetCurrent().User.Value;
@@ -145,13 +158,18 @@ internal static class Assistant {
     internal static int Work(int i,string mode,string day) {
         if(ConfirmedBy(i,day)!="" || day!=Day) return 11;
         try {
+            Trace(i,"开始检查 "+mode);
             using(var worker=Process.Start(new ProcessStartInfo(exe,"--worker "+i+" "+mode+" "+day){UseShellExecute=false,CreateNoWindow=true})) {
-                if(mode!="peek")ClientMenu.AllowSetForegroundWindow(worker.Id);
-                if(worker.WaitForExit(mode=="peek"?5000:58000)) return worker.ExitCode;
-                if(!worker.HasExited) worker.Kill();
+                if(mode!="peek")Trace(i,"前台授权请求 "+ClientMenu.AllowSetForegroundWindow(worker.Id));
+                if(worker.WaitForExit(mode=="peek"?5000:65000)) {
+                    Trace(i,"检查结束，状态码 "+worker.ExitCode);
+                    return worker.ExitCode;
+                }
+                Trace(i,"检查进程超时，停止本次检查");
+                if(!worker.HasExited) {worker.Kill();worker.WaitForExit(2000);}
                 return 18;
             }
-        } catch { return 17; }
+        } catch(Exception e) {Trace(i,"启动或等待失败 "+e.GetType().Name);return 17;}
     }
     [STAThread]
     static int Main(string[] args) {
@@ -170,7 +188,7 @@ internal static class Assistant {
                 Thread thread=new Thread(delegate() {
                     try {result=ClientMenu.Run(index==0,client,Path.Combine(folder,AttemptKey(index)+".txt"),
                                    args[2]);}
-                    catch {result=17;}
+                    catch(Exception e) {Trace(index,"检查失败 "+e.GetType().Name);result=17;}
                 });
                 thread.SetApartmentState(ApartmentState.MTA); thread.Start(); thread.Join(); return result;
             }
@@ -180,6 +198,11 @@ internal static class Assistant {
                 if(!Pending(0,Day,mode,DateTime.Now) && !Pending(1,Day,mode,DateTime.Now)) {
                     AutoNote(ConfirmedBy(0,Day)!="" && ConfirmedBy(1,Day)!="" ?
                         "两个平台今天已确认，未重复领取。" : "已跳过，已处理或尚未到重试时间。"); return 0;
+                }
+                int delay=ClientMenu.DesktopDelay();
+                if(delay>0) {
+                    AutoNote("桌面刚启动，等待 "+delay+" 秒后检查。");
+                    Thread.Sleep(delay*1000);
                 }
                 AutoNote("已触发，正在等待客户端。");
             }

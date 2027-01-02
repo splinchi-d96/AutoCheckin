@@ -36,39 +36,122 @@ public static class ClientMenu {
         return window!=IntPtr.Zero && GetForegroundWindow()==window &&
                IsWindowVisible(window) && !IsIconic(window);
     }
-    // 只请求激活已验证的客户端。系统可能拒绝切换，必须核对前台句柄。
-    internal static bool PrepareWindow(IntPtr window) {
-        if(window==IntPtr.Zero || !IsWindowVisible(window))return false;
-        if(InFront(window))return true;
-        if(IsIconic(window)) {
-            ShowWindowAsync(window,9); // SW_RESTORE
-            for(int i=0;i<20 && IsIconic(window);i++)Thread.Sleep(75);
-            if(IsIconic(window))return false;
+    [DllImport("user32.dll")]static extern IntPtr GetShellWindow();
+    [StructLayout(LayoutKind.Sequential)] struct LastInput {internal uint size,time;}
+    [DllImport("user32.dll")]static extern bool GetLastInputInfo(ref LastInput input);
+    static uint? LastInputTime() {
+        var info=new LastInput{size=(uint)Marshal.SizeOf(typeof(LastInput))};
+        return GetLastInputInfo(ref info)?(uint?)info.time:null;
+    }
+    internal static int StartupDelay(double desktopSeconds) {
+        return (int)Math.Min(20,Math.Max(0,Math.Ceiling(30-desktopSeconds)));
+    }
+    internal static int DesktopDelay() {
+        int pid;
+        if(GetWindowThreadProcessId(GetShellWindow(),out pid)==0)return 10;
+        try {
+            using(var shell=Process.GetProcessById(pid))
+                return StartupDelay((DateTime.UtcNow-shell.StartTime.ToUniversalTime()).TotalSeconds);
+        } catch(ArgumentException) {} catch(InvalidOperationException) {} catch(System.ComponentModel.Win32Exception) {}
+        return 10;
+    }
+    // 超时后丢弃结果。后台线程仅查询，不在迟到的回调里激活窗口或操作按钮。
+    internal static bool ReadWithin<T>(Func<T> read,int timeout,out T result,Action poll=null) where T:class {
+        T value=null;
+        Exception error=null;
+        var reader=new Thread(delegate() {
+            try {value=read();} catch(Exception e) {error=e;}
+        });
+        reader.IsBackground=true;
+        reader.SetApartmentState(ApartmentState.MTA);
+        reader.Start();
+        var timer=Stopwatch.StartNew();
+        while(!reader.Join(Math.Min(80,timeout))) {
+            if(timer.ElapsedMilliseconds>=timeout){result=null;return false;}
+            if(poll!=null)poll();
         }
-        if(!InFront(window))SetForegroundWindow(window);
-        for(int i=0;i<40;i++) {
-            if(i==4 && !InFront(window) && IsWindowVisible(window) && !IsIconic(window)) {
-                try {
-                    var target=System.Windows.Automation.AutomationElement.FromHandle(window);
-                    if(target!=null) {
-                        if(!target.Current.IsKeyboardFocusable) {
-                            target=target.FindFirst(System.Windows.Automation.TreeScope.Descendants,
-                                new System.Windows.Automation.AndCondition(
-                                    new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty,System.Windows.Automation.ControlType.Document),
-                                    new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.IsKeyboardFocusableProperty,true)));
+        if(error!=null)throw error;
+        result=value;
+        return true;
+    }
+    static System.Windows.Automation.AutomationElement FocusTarget(IntPtr window) {
+        var target=System.Windows.Automation.AutomationElement.FromHandle(window);
+        if(target==null || target.Current.IsKeyboardFocusable)return target;
+        return target.FindFirst(System.Windows.Automation.TreeScope.Descendants,
+            new System.Windows.Automation.AndCondition(
+                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.ControlTypeProperty,System.Windows.Automation.ControlType.Document),
+                new System.Windows.Automation.PropertyCondition(System.Windows.Automation.AutomationElement.IsKeyboardFocusableProperty,true)));
+    }
+    // 一个平台的一次检查共用三次机会。用户输入后切走时不再争抢前台。
+    internal sealed class FocusGuard {
+        int attempts;
+        uint? lastInput;
+        long since=-1;
+        internal bool Begin(uint? input) {
+            if(attempts>=3 || (attempts>0 && (!input.HasValue || input!=lastInput)))return false;
+            attempts++;
+            lastInput=input;
+            return true;
+        }
+        internal bool Ready {get;private set;}
+        internal void Lost() {Ready=false;since=-1;}
+        internal bool Sample(bool front,long now) {
+            if(!front){Lost();return false;}
+            if(since<0)since=now;
+            return Ready=now-since>=700;
+        }
+        internal bool Prepare(IntPtr window,int pid,Action<string> log) {
+            if(window==IntPtr.Zero)return false;
+            if(Ready && InFront(window))return true;
+            Lost();
+            while(Begin(LastInputTime())) {
+                Lost();
+                log("前台检查 "+attempts+"/3");
+                if(attempts>1)Thread.Sleep(700);
+                int owner;
+                if(GetWindowThreadProcessId(window,out owner)==0 || owner!=pid || !IsWindowVisible(window)) {
+                    log("目标窗口消失或进程已改变");return false;
+                }
+                if(!InFront(window) && lastInput!=LastInputTime())break;
+                if(IsIconic(window)) {
+                    log("恢复最小化窗口");
+                    ShowWindowAsync(window,9);
+                    for(int i=0;i<20 && IsIconic(window);i++)Thread.Sleep(75);
+                    if(IsIconic(window))continue;
+                }
+                if(!InFront(window) && lastInput==LastInputTime())
+                    log("请求切换前台 "+SetForegroundWindow(window));
+                var elapsed=Stopwatch.StartNew();
+                bool queried=false;
+                while(elapsed.ElapsedMilliseconds<3500) {
+                    if(InFront(window)) {
+                        if(Sample(true,elapsed.ElapsedMilliseconds)) {
+                            log("前台已稳定");
+                            return true;
                         }
-                        if(target!=null)target.SetFocus();
+                    } else {
+                        if(since>=0){Lost();log("稳定期间失焦");break;}
+                        if(lastInput!=LastInputTime())break;
+                        if(!queried && elapsed.ElapsedMilliseconds>=400) {
+                            queried=true;
+                            try {
+                                System.Windows.Automation.AutomationElement target;
+                                log("查询辅助聚焦控件");
+                                if(!ReadWithin(()=>FocusTarget(window),1500,out target))log("辅助聚焦控件查询超时");
+                                else if(target!=null && !InFront(window) && lastInput==LastInputTime() &&
+                                    GetWindowThreadProcessId(window,out owner)!=0 && owner==pid && IsWindowVisible(window) && !IsIconic(window)) {
+                                    log("请求辅助聚焦");
+                                    target.SetFocus();
+                                }
+                            } catch(Exception e) {log("辅助聚焦失败 "+e.GetType().Name);}
+                        }
                     }
-                } catch(InvalidOperationException) {} catch(COMException) {}
-                  catch(System.Windows.Automation.ElementNotAvailableException) {}
+                    Thread.Sleep(70);
+                }
             }
-            if(InFront(window)) {
-                Thread.Sleep(250);
-                return InFront(window);
-            }
-            Thread.Sleep(100);
+            log(lastInput!=LastInputTime()?"失焦后检测到用户输入，停止切换":"未能稳定置前，停止切换");
+            return false;
         }
-        return false;
     }
     internal static bool IsAgentWindow(string cls,string title) {
         return cls=="Chrome_WidgetWin_1" && title=="TRAE CN - Agent";
@@ -311,23 +394,38 @@ public static class ClientMenu {
         return PostMessage(window,0x0010,IntPtr.Zero,IntPtr.Zero);
     }
     static void CloseAfterReceipt(bool buddy,Process launcher,Process client,IntPtr window,IntPtr render) {
+        int index=buddy?0:1;
         try {
-            if(!LaunchedClient(buddy,launcher,client))return;
+            if(!LaunchedClient(buddy,launcher,client)){Assistant.Trace(index,"保留非本次启动的窗口");return;}
             client.Refresh();
-            if(TargetWindow(client,buddy)!=window || Renderer(client,window)!=render)return;
-            RequestClose(window,client.Id);
-        } catch(Exception) {
-            // 关闭失败不改变已识别到的签到结果，也不重试或强制退出。
+            if(TargetWindow(client,buddy)!=window || Renderer(client,window)!=render || !InFront(window)) {
+                Assistant.Trace(index,"窗口已改变或失焦，保留窗口");return;
+            }
+            if(!RequestClose(window,client.Id)){Assistant.Trace(index,"关闭请求失败");return;}
+            for(int i=0;i<20 && IsWindowVisible(window) && !IsIconic(window);i++)Thread.Sleep(100);
+            Assistant.Trace(index,IsWindowVisible(window) && !IsIconic(window)?"关闭请求后窗口仍可见，不强退":"窗口已关闭或收起");
+        } catch(Exception e) {
+            Assistant.Trace(index,"关闭时保留窗口 "+e.GetType().Name);
         }
+    }
+    static Snapshot ReadView(IntPtr render,bool buddy) {
+        Guid iid=typeof(IAccessible).GUID;
+        IAccessible root;
+        if(AccessibleObjectFromWindow(render,0xfffffffc,ref iid,out root)!=0 || root==null)return null;
+        var view=new Snapshot(buddy);
+        view.Walk(root,0);
+        return view;
     }
     internal static int Run(bool buddy,string executable,string marker,string mode) {
         Process launcher=null;
         try {
             if(mode!="peek" && !IsOpen(buddy,executable)) {
+                Assistant.Trace(buddy?0:1,"启动客户端");
                 launcher=Process.Start(new ProcessStartInfo(executable,mode=="open"?"":"--force-renderer-accessibility"){
                     WorkingDirectory=Path.GetDirectoryName(executable),UseShellExecute=false
                 });
             }
+            Assistant.Trace(buddy?0:1,"等待目标窗口");
             return Inspect(buddy,executable,marker,mode,launcher);
         } finally {if(launcher!=null)launcher.Dispose();}
     }
@@ -343,46 +441,67 @@ public static class ClientMenu {
         long limit=visibleOnly?2800:45000;
         IntPtr bound=IntPtr.Zero;
         IntPtr activated=IntPtr.Zero;
+        var focus=new FocusGuard();
+        Action<string> log=message=>Assistant.Trace(buddy?0:1,message);
+        int timeouts=0;
+        bool waitingRenderer=false;
         while(clock.ElapsedMilliseconds<limit) {
             Thread.Sleep(550);
             Process p;
             try { p=DailyClaim.FindClient(buddy,executable); }
             catch(InvalidOperationException) {return DailyClaim.Ambiguous;}
-            if(p==null || p.HasExited) {if(visibleOnly)break;continue;}
+            using(p) {
+            if(p==null || p.HasExited) {if(visibleOnly){log("未找到已打开的客户端");break;}continue;}
             IntPtr window;
             try {window=TargetWindow(p,buddy,allowRestore,out emptyWindow);} catch(InvalidOperationException){return DailyClaim.Ambiguous;}
             allowRestore=false;
             missingAgent=!buddy && window==IntPtr.Zero && !emptyWindow;
             if(window==IntPtr.Zero) {
-                if(bound!=IntPtr.Zero || visibleOnly)break;
+                if(bound!=IntPtr.Zero || visibleOnly){log(emptyWindow?"窗口未提供控件":"未找到目标窗口");break;}
                 continue;
             }
             if(NeedsFocus(visibleOnly,step)) {
-                // 同一次检查只主动切换一次。用户随后切走时不争抢焦点。
-                if(activated==IntPtr.Zero) {
-                    if(!PrepareWindow(window))return attempted?DailyClaim.Attempted:NotForeground;
-                    activated=window;
+                if(activated!=IntPtr.Zero && activated!=window) {
+                    log("目标窗口已更换，停止操作");return DailyClaim.Ambiguous;
                 }
-                if(activated!=window || !InFront(window))return attempted?DailyClaim.Attempted:NotForeground;
+                if(!focus.Prepare(window,p.Id,log))return attempted?DailyClaim.Attempted:NotForeground;
+                activated=window;
                 if(openOnly)return 20;
-            } else if(IsIconic(window))break;
+            } else if(IsIconic(window)){log("窗口已最小化，静默读取不恢复");break;}
             IntPtr render=Renderer(p,window);
-            if(render==IntPtr.Zero)continue;
+            if(render==IntPtr.Zero) {
+                if(!waitingRenderer)log("等待渲染窗口");
+                waitingRenderer=true;
+                continue;
+            }
+            waitingRenderer=false;
             if(bound!=IntPtr.Zero && bound!=render)return step==3 ? DailyClaim.Sent : DailyClaim.Ambiguous;
             try {
-                Guid iid=typeof(IAccessible).GUID;
-                IAccessible root;
-                if(AccessibleObjectFromWindow(render,0xfffffffc,ref iid,out root)!=0 || root==null)continue;
-                var view=new Snapshot(buddy);
-                view.Walk(root,0);
+                Snapshot view;
+                long start=clock.ElapsedMilliseconds;
+                log("开始读取页面，步骤 "+step);
+                if(!ReadWithin(()=>ReadView(render,buddy),visibleOnly?2500:5000,out view,()=>{
+                    if(NeedsFocus(visibleOnly,step) && !InFront(window))focus.Lost();
+                })) {
+                    log("读取页面超时");
+                    if(step==3)return DailyClaim.Sent;
+                    if(visibleOnly || ++timeouts>=2)return attempted?DailyClaim.Attempted:18;
+                    continue;
+                }
+                log("页面控件数 "+(view==null?0:view.size)+"，耗时 "+(clock.ElapsedMilliseconds-start)+" ms");
+                if(view==null)continue;
+                if(NeedsFocus(visibleOnly,step) && (!focus.Ready || !InFront(window))) {
+                    log("读取期间失焦，丢弃本次页面");focus.Lost();continue;
+                }
                 string next=DailyClaim.Next(buddy,view.labels.ToArray(),view.actions.ToArray(),step);
-                if(view.truncated) return DailyClaim.Ambiguous;
+                if(view.truncated){log("页面控件树超出读取上限");return DailyClaim.Ambiguous;}
                 if(view.size<3) continue;
                 readable=true;
-                if(next=="#login")return DailyClaim.Login;
-                if(next=="#ambiguous")return DailyClaim.Ambiguous;
+                if(next=="#login"){log("需要登录或验证");return DailyClaim.Login;}
+                if(next=="#ambiguous"){log("签到状态或控件不唯一");return DailyClaim.Ambiguous;}
                 if(next=="#done" || view.dailyConfirmed || (buddy && step==3 && view.rewardReceived && !hadReceipt)) {
                     int result=step==3?DailyClaim.Confirmed:DailyClaim.Already;
+                    log(step==3?"确认领取成功":"确认今日已领");
                     if(ShouldClose(mode,result,launcher!=null) && window==activated && day==Assistant.Day)
                         CloseAfterReceipt(buddy,launcher,p,window,render);
                     return result;
@@ -394,7 +513,6 @@ public static class ClientMenu {
                     if(route=="立即领取") {
                         view.actions.Add(route);view.targets.Add(view.dailyCardButton);
                     } else if(route=="Buddy加油站" && route!=next) {
-                        rotated=true;
                         view.actions.Add(route);view.targets.Add(view.stationDot);
                     }
                     next=route;
@@ -406,7 +524,7 @@ public static class ClientMenu {
                 if(!buddy && next=="每日签到" && step==2)next="#wait";
                 bool final=IsSubmission(buddy,next);
                 if(final && readOnly)return attempted?DailyClaim.Attempted:DailyClaim.Available;
-                if(visibleOnly)break;
+                if(visibleOnly){log("当前页面未显示明确回执");break;}
                 if(next=="#wait"){
                     if(++scans>=5 && step!=3 && clock.ElapsedMilliseconds>(step==0?30000:10000))break;
                     continue;
@@ -420,26 +538,35 @@ public static class ClientMenu {
                 string actual=(button.get_accName(0)??"").Trim();
                 if(!(next=="用户头像" && role==(buddy?57:43)) && actual!=next &&
                     !(buddy && role==43 && StationName(actual)==next))return DailyClaim.Ambiguous;
-                // 遍历控件期间有可能切换窗口。失焦时不能占用当天的提交机会。
-                if(!InFront(window))return attempted?DailyClaim.Attempted:NotForeground;
+                // 失焦后重读页面，不复用旧按钮。提交后的回执检查不执行任何操作。
+                if(step==3)return DailyClaim.Sent;
+                if(clock.ElapsedMilliseconds>=limit)return attempted?DailyClaim.Attempted:18;
+                if(!InFront(window)){log("操作前失焦，丢弃本次页面");focus.Lost();continue;}
+                log(final?"准备提交领取":next=="用户头像"?"准备打开账户菜单":"准备进入签到页");
                 bound=render;
                 if(final) {
                     if(readOnly || day!=Assistant.Day)return DailyClaim.Attempted;
                     if(next=="立即领取" && !StillDailyCard(view.stationDot)){rotated=false;continue;}
                     bool lost=false;
-                    if(!DailyClaim.Reserve(marker,day,()=>{lost=!InFront(window);return !lost;}))
-                        return lost?NotForeground:DailyClaim.Attempted;
+                    if(!DailyClaim.Reserve(marker,day,()=>{lost=!InFront(window);return !lost;})) {
+                        if(lost){log("提交前失焦，已撤销预留");focus.Lost();continue;}
+                        return DailyClaim.Attempted;
+                    }
                     hadReceipt=view.rewardReceived;
                     step=3;limit=clock.ElapsedMilliseconds+8500;
                 } else {
+                    if(!InFront(window)){focus.Lost();continue;}
+                    if(next=="Buddy加油站" && view.targets[index]==view.stationDot)rotated=true;
                     step=next=="Buddy 加油站"||next=="Buddy加油站"||next=="每日签到"||(step==1 && next=="用户头像")?2:1;
                 }
                 scans=0;
-                if(!final && !InFront(window))return attempted?DailyClaim.Attempted:NotForeground;
-                try{button.accDoDefaultAction(0);}catch{return final?DailyClaim.Sent:DailyClaim.Unknown;}
-            } catch(COMException) {continue;}
+                try{button.accDoDefaultAction(0);}catch{log("按钮调用未确认");return final?DailyClaim.Sent:DailyClaim.Unknown;}
+                log(final?"已调用领取，等待回执":"已调用导航按钮");
+            } catch(COMException e) {log("读取失败 "+e.ErrorCode);continue;}
               catch(InvalidOperationException){return step==3?DailyClaim.Sent:DailyClaim.Ambiguous;}
+            }
         }
+        if(!visibleOnly)log(step==3?"未收到明确回执，不再提交":missingAgent?"未找到 Agent":readable?"未识别到签到按钮":"未读到有效页面");
         return step==3?DailyClaim.Sent:(attempted?DailyClaim.Attempted:missingAgent?MissingAgent:readable?DailyClaim.Unknown:21);
     }
 }
